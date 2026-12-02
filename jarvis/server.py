@@ -343,8 +343,12 @@ def create_app(config: Config, speak_on_laptop: bool = False):
                         if not talks.get(talk_id, {}).get("speech_id"):
                             talks.get(talk_id, {})["speech_id"] = speech_id
                             talks_lock.notify_all()
+            from . import media
+
+            attached = media.take_pending()   # a photo/video shown in the app goes with this question
+            question = heard + (media.note_for(attached) if attached else "")
             try:
-                reply = rt.ask(heard, on_sentence=early if job is not None else None)
+                reply = rt.ask(question, on_sentence=early if job is not None else None)
             except Exception as e:  # noqa: BLE001 - say what happened instead of going silent
                 print(f"[web] answering failed: {e}")
                 reply = "Sorry, sir, something went wrong while answering that. Please try again."
@@ -645,7 +649,11 @@ def create_app(config: Config, speak_on_laptop: bool = False):
             metrics.record("siri", time.monotonic() - started, late=reply == STILL_WORKING)
             print(f"JARVIS: {reply}")
             return PlainTextResponse(reply)
-        return respond(rt.ask(text), heard=text, with_audio=bool(payload.get("audio", True)))
+        from . import media
+
+        attached = media.take_pending()   # the web app's typed question: a photo/video attached goes with it
+        question = text + (media.note_for(attached) if attached else "")
+        return respond(rt.ask(question), heard=text, with_audio=bool(payload.get("audio", True)))
 
     @app.api_route("/api/wait", methods=["GET", "POST"])   # GET too: Shortcuts' default method
     def wait_for_answer(payload: dict | None = Body(default=None), x_jarvis_token: str | None = Header(None),
@@ -790,9 +798,50 @@ def create_app(config: Config, speak_on_laptop: bool = False):
     def hud_state(demo: int = 0, x_jarvis_token: str | None = Header(None)):
         """Everything the HUD draws, in one small snapshot (see hud.py). demo=1: made-up data."""
         check(x_jarvis_token)
-        from . import hud
+        from . import hud, media
 
-        return hud.demo() if demo else hud.snapshot(config, rt.jobs, announcer)
+        media.hud_seen = time.time()
+        snap = hud.demo() if demo else hud.snapshot(config, rt.jobs, announcer)
+        item = media.pending()
+        snap["attachment"] = ({"id": item["id"], "kind": item["kind"], "name": item["name"], "ready": item["ready"]}
+                              if item else None)
+        snap["shown"] = media.shown()
+        return snap
+
+    @app.post("/api/attach")
+    def attach(file: UploadFile = File(...), x_jarvis_token: str | None = Header(None)):
+        """A photo or video to show Jarvis (the HUD's camera button). It goes with the next question
+        asked in the app; see media.py."""
+        check(x_jarvis_token)
+        from . import media
+
+        try:
+            item = media.save_upload(config.data_dir, file.file, file.filename or "", file.content_type or "",
+                                     transcribe=rt.transcribe)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        print(f"[web] {item['kind']} attached: {item['name']} ({item['size'] // 1024} KB)")
+        return {"id": item["id"], "kind": item["kind"], "name": item["name"]}
+
+    @app.delete("/api/attach")
+    def unattach(x_jarvis_token: str | None = Header(None)):
+        check(x_jarvis_token)
+        from . import media
+
+        media.clear_pending()
+        return {"ok": True}
+
+    @app.get("/api/media/{item_id}")
+    def media_file(item_id: str, token: str | None = Query(None), x_jarvis_token: str | None = Header(None)):
+        """A picture or video for the HUD (an attachment, or a file Jarvis chose to show). The token
+        may come in the link, since <img> and <video> can't send headers."""
+        check(x_jarvis_token or token)
+        from . import media
+
+        item = media.file_for(item_id)
+        if not item or not Path(item["path"]).is_file():
+            raise HTTPException(status_code=404, detail="Gone")
+        return FileResponse(item["path"], headers={"Cache-Control": "private, max-age=3600"})
 
     @app.post("/api/jobs")
     def new_job(payload: dict = Body(...), x_jarvis_token: str | None = Header(None)):

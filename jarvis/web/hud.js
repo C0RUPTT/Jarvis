@@ -5,6 +5,9 @@
 //  - one orbiting ring per background job; its bright arc is the job's to-do list (step 3 of 5),
 //    a sweeping arc when the job hasn't shared steps yet; a gold flash when a job finishes
 //  - job cards, a live activity feed, timer arcs, the next reminders and server gauges
+//  - a holographic screen for pictures and videos Jarvis shows you (show_on_screen), and a camera
+//    button to show Jarvis a photo or video (it goes with your next question)
+//  - captions of the conversation and any link Jarvis wants you to open
 // Data: GET /api/hud every 2 s while the HUD is on screen (nothing runs while it's hidden).
 // three.js comes from a CDN; without it (offline, old phone) the HUD still works with a flat core.
 
@@ -15,6 +18,7 @@ const POLL_MS = 2000;
 
 let root, els = {}, data = null, clockOffset = 0, pollTimer = null, running = false, lastOk = 0;
 let demo = false, scene3d = null, prevStatus = new Map(), seenLines = new Set(), expanded = new Set();
+let shownSeq = 0, firstPoll = true, attachState = null;   // attachState: {phase, kind, id, pct, name}
 
 const $ = (sel) => root.querySelector(sel);
 const token = () => { try { return localStorage.getItem("jarvis-token") || ""; } catch { return ""; } };
@@ -43,7 +47,21 @@ const TEMPLATE = `
       <button class="hud-tap" id="hudTap" type="button" aria-label="Talk to Jarvis"></button>
       <div class="hud-status" id="hudStatus"></div>
       <div class="hud-banner" id="hudBanner"></div>
+      <button class="hud-attach" id="hudAttach" type="button" aria-label="Show Jarvis a photo or video">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+          <path d="M3 8.5A1.5 1.5 0 0 1 4.5 7h2.6l1.6-2.2h6.6L16.9 7h2.6A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/>
+          <circle cx="12" cy="12.8" r="3.6"/></svg></button>
+      <input type="file" id="hudFile" accept="image/*,video/*" hidden>
+      <div class="hud-screen" id="hudScreen" hidden>
+        <div class="hud-screen-head"><span class="cap" id="hudScreenCap"></span>
+          <a id="hudScreenOpen" target="_blank" rel="noopener" hidden>OPEN ↗</a>
+          <button id="hudScreenClose" type="button" aria-label="Close">✕</button></div>
+        <div class="hud-screen-body" id="hudScreenBody"></div>
+      </div>
     </section>
+    <div class="hud-attach-chip" id="hudChip" hidden></div>
+    <a class="hud-link" id="hudLinkChip" target="_blank" rel="noopener" hidden></a>
+    <div class="hud-comms" id="hudComms"></div>
     <section class="hud-side">
       <div class="hud-panel"><h3>Operations</h3><div id="hudJobs"></div></div>
       <div class="hud-panel" id="hudTimersPanel" hidden><h3>Timers</h3><div class="hud-timers" id="hudTimers"></div></div>
@@ -133,6 +151,44 @@ const CSS = `
 #hudView .tmr .m { font-size: 12px; color: #9fc7d6; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 #hudView .agenda { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; font-size: 13px; }
 #hudView .agenda span:last-child { font: 12px ui-monospace, Menlo, monospace; color: #7fa9bb; white-space: nowrap; }
+#hudView .hud-attach { position: absolute; right: 18px; bottom: 6px; width: 46px; height: 46px; border-radius: 50%;
+  background: rgba(4,20,30,.7); border: 1px solid rgba(76,201,240,.5); color: #7fe3ff; display: grid; place-items: center;
+  box-shadow: 0 0 14px rgba(76,201,240,.25); z-index: 3; }
+#hudView .hud-attach:active { transform: scale(.94); }
+#hudView .hud-attach-chip { position: relative; display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 8px 10px;
+  border: 1px solid rgba(255,209,102,.45); border-radius: 6px; background: rgba(40,30,0,.25); font-size: 13px; color: #ffe3a3; }
+#hudView .hud-attach-chip img, #hudView .hud-attach-chip .ico { width: 44px; height: 44px; object-fit: cover; border-radius: 4px;
+  flex: none; display: grid; place-items: center; background: rgba(255,209,102,.1); font-size: 20px; }
+#hudView .hud-attach-chip .txt { flex: 1; min-width: 0; }
+#hudView .hud-attach-chip .txt small { display: block; color: #b8a26a; font-size: 11.5px; }
+#hudView .hud-attach-chip button { background: none; border: 1px solid rgba(255,209,102,.5); color: #ffd166; border-radius: 999px;
+  padding: 6px 12px; font: 600 12px -apple-system, sans-serif; }
+#hudView .hud-attach-chip .bar { height: 3px; background: rgba(255,209,102,.15); margin-top: 5px; }
+#hudView .hud-attach-chip .bar i { display: block; height: 100%; background: #ffd166; transition: width .2s; }
+#hudView .hud-link { position: relative; display: block; margin-top: 10px; padding: 10px 12px; text-align: center; text-decoration: none;
+  border: 1px solid rgba(76,201,240,.5); border-radius: 6px; color: #7fe3ff; font-weight: 600; background: rgba(4,30,44,.5); }
+#hudView .hud-comms { position: relative; margin-top: 10px; font-size: 13.5px; line-height: 1.45; }
+#hudView .hud-comms div { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin-top: 4px; }
+#hudView .hud-comms b { font: 700 10px ui-monospace, Menlo, monospace; letter-spacing: .2em; margin-right: 6px; }
+#hudView .hud-comms .you { color: #9fc7d6; } #hudView .hud-comms .you b { color: #5d8ea3; }
+#hudView .hud-comms .jarvis { color: #e6fbff; } #hudView .hud-comms .jarvis b { color: #4cc9f0; }
+#hudView .hud-screen { position: absolute; inset: 6px 10px 6px; z-index: 4; display: flex; flex-direction: column;
+  border: 1px solid rgba(76,201,240,.55); border-radius: 8px; background: rgba(2,12,18,.86); overflow: hidden;
+  box-shadow: 0 0 28px rgba(76,201,240,.35), inset 0 0 30px rgba(76,201,240,.12); animation: hudScreenIn .45s ease-out; }
+#hudView .hud-screen::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(0deg, rgba(76,201,240,.05) 0 1px, transparent 1px 3px); }
+@keyframes hudScreenIn { 0% { opacity: 0; transform: scaleY(.04) scaleX(.6); } 40% { opacity: 1; transform: scaleY(.04); } 100% { transform: none; } }
+#hudView .hud-screen-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-bottom: 1px solid rgba(76,201,240,.25);
+  font: 700 10px ui-monospace, Menlo, monospace; letter-spacing: .2em; color: #7fe3ff; text-transform: uppercase; }
+#hudView .hud-screen-head .cap { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#hudView .hud-screen-head a { color: #7fe3ff; text-decoration: none; border: 1px solid rgba(76,201,240,.4); border-radius: 3px; padding: 2px 6px; }
+#hudView .hud-screen-head button { background: none; border: none; color: #9fdcf0; font-size: 16px; padding: 2px 6px; }
+#hudView .hud-screen-body { flex: 1; min-height: 0; display: grid; place-items: center; position: relative; }
+#hudView .hud-screen-body img, #hudView .hud-screen-body video { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+#hudView .hud-screen-body iframe { width: 100%; height: 100%; border: 0; }
+#hudView .hud-screen-body .msg { padding: 20px; text-align: center; color: #9fc7d6; font-size: 14px; }
+#hudView .hud-screen.full { position: fixed; inset: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); z-index: 45; border-radius: 0; }
+#hudView .hud-stage.has-screen canvas, #hudView .hud-stage.has-screen #hudLabels { opacity: .25; transition: opacity .4s; }
 @media (min-width: 900px) {
   #hudView .hud-main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr); gap: 24px; align-items: start; }
   #hudView .hud-stage { height: calc(100vh - 120px); margin: 0; position: sticky; top: 0; }
@@ -150,6 +206,9 @@ async function poll() {
     data = d; lastOk = Date.now();
     els.link.textContent = d.demo ? "DEMO DATA" : "LINK ESTABLISHED"; els.link.className = "ok";
     render();
+    syncShown(d.shown);
+    syncAttachment(d.attachment);
+    firstPoll = false;
   } catch (e) {
     els.link.textContent = Date.now() - lastOk > 10000 ? `LINK LOST · ${e.message || "OFFLINE"}`.toUpperCase() : els.link.textContent;
     if (Date.now() - lastOk > 10000) els.link.className = "bad";
@@ -266,6 +325,155 @@ function tick() {
 function banner(text) {
   els.banner.textContent = text; els.banner.classList.add("show");
   clearTimeout(banner._h); banner._h = setTimeout(() => els.banner.classList.remove("show"), 4000);
+}
+
+// ---------------------------------------------------------------- the screen: what Jarvis shows you
+
+const withToken = (src) => src.startsWith("/api/") ? `${src}${src.includes("?") ? "&" : "?"}token=${encodeURIComponent(token())}` : src;
+const ytId = (u) => (/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/.exec(u || "") || [])[1];
+
+function syncShown(shown) {
+  if (!shown || shown.seq === shownSeq) return;
+  shownSeq = shown.seq;
+  if (firstPoll && nowMs() / 1000 - shown.time > 120) return;   // old news when the app opens
+  openScreen(shown);
+}
+
+function openScreen(item) {
+  const body = $("#hudScreenBody"), screen = $("#hudScreen");
+  body.innerHTML = "";
+  $("#hudScreenCap").textContent = item.caption || (item.kind === "video" || item.kind === "youtube" ? "Video" : "Visual");
+  const open = $("#hudScreenOpen");
+  open.hidden = !item.link; if (item.link) open.href = item.link;
+  const fail = (what) => { body.innerHTML = `<div class="msg">Couldn't load the ${what} here.${item.link ? " Tap OPEN ↗ to see it." : ""}</div>`; };
+  const id = item.kind === "youtube" ? ytId(item.src) : "";
+  if (id) {
+    const f = document.createElement("iframe");
+    f.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&playsinline=1&rel=0&modestbranding=1`;
+    f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen"; f.allowFullscreen = true;
+    f.referrerPolicy = "strict-origin-when-cross-origin";
+    body.appendChild(f);
+  } else if (item.kind === "video") {
+    const v = document.createElement("video");
+    Object.assign(v, { src: withToken(item.src), controls: true, autoplay: true, muted: true, playsInline: true, loop: false });
+    v.onerror = () => fail("video");
+    body.appendChild(v);
+  } else {
+    const img = document.createElement("img");
+    img.referrerPolicy = "no-referrer"; img.alt = item.caption || "";
+    img.onerror = () => fail("picture");
+    img.src = withToken(item.src);
+    body.appendChild(img);
+  }
+  screen.classList.remove("full");
+  screen.hidden = false;
+  screen.style.animation = "none"; void screen.offsetWidth; screen.style.animation = "";   // replay the opening
+  els.stage.classList.add("has-screen");
+}
+
+function closeScreen() {
+  $("#hudScreen").hidden = true; $("#hudScreen").classList.remove("full");
+  $("#hudScreenBody").innerHTML = "";   // stops a playing video
+  els.stage.classList.remove("has-screen");
+}
+
+// ---------------------------------------------------------------- the camera button: you show Jarvis
+
+async function shrinkPhoto(file) {
+  // Phone photos are 12-48 MP: send at most 2000 px as JPEG (fast upload; also turns HEIC into JPEG).
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.85));
+    return blob ? new File([blob], "photo.jpg", { type: "image/jpeg" }) : file;
+  } catch { return file; }
+}
+
+async function attachFile(file) {
+  if (!file) return;
+  const kind = (file.type || "").startsWith("video/") || /\.(mov|mp4|m4v|webm)$/i.test(file.name) ? "video" : "image";
+  if (file.size > 200 * 1024 * 1024) { attachState = { phase: "error", kind, msg: "That's over 200 MB. Try a shorter clip." }; renderChip(); return; }
+  attachState = { phase: "uploading", kind, pct: 0, name: file.name, preview: kind === "image" ? URL.createObjectURL(file) : "" };
+  renderChip();
+  const upload = kind === "image" ? await shrinkPhoto(file) : file;
+  const form = new FormData(); form.append("file", upload, upload.name || file.name);
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "/api/attach");
+  xhr.setRequestHeader("X-Jarvis-Token", token());
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable && attachState) { attachState.pct = Math.round(e.loaded / e.total * 100); renderChip(); } };
+  xhr.onload = () => {
+    let r = {}; try { r = JSON.parse(xhr.responseText); } catch {}
+    if (xhr.status === 200) attachState = { ...attachState, phase: "ready", id: r.id, ready: kind === "image" };
+    else attachState = { phase: "error", kind, msg: r.detail || `Upload failed (${xhr.status})` };
+    renderChip();
+  };
+  xhr.onerror = () => { attachState = { phase: "error", kind, msg: "Upload failed: no connection to Jarvis." }; renderChip(); };
+  xhr.send(form);
+}
+
+function syncAttachment(a) {
+  if (!attachState || attachState.phase !== "ready") return;
+  if (a && a.id === attachState.id) {
+    if (a.ready !== attachState.ready) { attachState.ready = a.ready; renderChip(); }
+  } else {   // the server no longer has it waiting: it went with your question
+    attachState = { phase: "sent", kind: attachState.kind }; renderChip();
+    setTimeout(() => { if (attachState?.phase === "sent") { attachState = null; renderChip(); } }, 4000);
+  }
+}
+
+function renderChip() {
+  const chip = $("#hudChip"), a = attachState;
+  chip.hidden = !a;
+  if (!a) return;
+  const icon = a.preview ? `<img src="${a.preview}" alt="">` : `<span class="ico">${a.kind === "video" ? "🎞" : "📷"}</span>`;
+  const what = a.kind === "video" ? "Video" : "Photo";
+  if (a.phase === "uploading") {
+    chip.innerHTML = `${icon}<div class="txt">Sending ${what.toLowerCase()} to Jarvis… ${a.pct}%<div class="bar"><i style="width:${a.pct}%"></i></div></div>`;
+  } else if (a.phase === "ready") {
+    const prep = a.kind === "video" && !a.ready ? " (preparing frames and sound…)" : "";
+    chip.innerHTML = `${icon}<div class="txt">${what} attached${prep}<small>Tap the core and ask about it, or send it as is</small></div>
+      <button type="button" data-act="send">Send</button><button type="button" data-act="drop" aria-label="Remove">✕</button>`;
+  } else if (a.phase === "sent") {
+    chip.innerHTML = `${icon}<div class="txt">✓ ${what} shown to Jarvis</div>`;
+  } else {
+    chip.innerHTML = `<span class="ico">⚠</span><div class="txt">${esc(a.msg)}</div><button type="button" data-act="drop">OK</button>`;
+  }
+}
+
+function chipAction(act) {
+  if (act === "drop") {
+    if (attachState?.phase === "ready") fetch("/api/attach", { method: "DELETE", headers: { "X-Jarvis-Token": token() } }).catch(() => {});
+    attachState = null; renderChip();
+  } else if (act === "send") {   // ask through the app's normal flow, so the answer is spoken as usual
+    const text = document.getElementById("text"), form = document.getElementById("chat");
+    if (!text || !form) return;
+    text.value = attachState?.kind === "video" ? "Take a look at this video." : "Take a look at this.";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+  }
+}
+
+// ---------------------------------------------------------------- captions and links from the voice app
+
+function watchConversation() {
+  const log = document.getElementById("log"), chip = document.getElementById("linkChip");
+  const update = () => {
+    const last = (cls) => { const all = log ? log.querySelectorAll(`.msg.${cls}`) : []; return all.length ? all[all.length - 1] : null; };
+    const you = last("you"), jarvis = last("jarvis");
+    const order = you && jarvis && (you.compareDocumentPosition(jarvis) & Node.DOCUMENT_POSITION_FOLLOWING) ? [you, jarvis] : [jarvis, you];
+    els.comms.innerHTML = order.filter(Boolean).map(m => {
+      const who = m.classList.contains("you") ? "you" : "jarvis";
+      return `<div class="${who}"><b>${who === "you" ? "YOU" : "JARVIS"}</b>${esc(m.firstChild?.textContent || m.textContent)}</div>`;
+    }).join("");
+    const link = els.linkChip;
+    link.hidden = !chip || chip.hidden;
+    if (chip && !chip.hidden) { link.href = chip.href; link.textContent = chip.textContent; }
+  };
+  if (log) new MutationObserver(update).observe(log, { childList: true, subtree: true, characterData: true });
+  if (chip) new MutationObserver(update).observe(chip, { attributes: true, childList: true });
+  update();
 }
 
 // ---------------------------------------------------------------- 3D
@@ -431,13 +639,21 @@ export async function start(container, opts = {}) {
     root.innerHTML = TEMPLATE;
     els = { link: $("#hudLink"), clock: $("#hudClock"), mode: $("#hudMode"), gauges: $("#hudGauges"), jobs: $("#hudJobs"),
       feed: $("#hudFeed"), timers: $("#hudTimers"), timersPanel: $("#hudTimersPanel"), agenda: $("#hudAgenda"),
-      agendaPanel: $("#hudAgendaPanel"), status: $("#hudStatus"), banner: $("#hudBanner"), stage: $("#hudStage") };
+      agendaPanel: $("#hudAgendaPanel"), status: $("#hudStatus"), banner: $("#hudBanner"), stage: $("#hudStage"),
+      comms: $("#hudComms"), linkChip: $("#hudLinkChip") };
     $("#hudClose").onclick = () => opts.onClose?.();
+    $("#hudAttach").onclick = () => $("#hudFile").click();
+    $("#hudFile").onchange = (e) => { const f = e.target.files?.[0]; e.target.value = ""; attachFile(f); };
+    $("#hudChip").onclick = (e) => { const b = e.target.closest("button[data-act]"); if (b) chipAction(b.dataset.act); };
+    $("#hudScreenClose").onclick = closeScreen;
+    $("#hudScreenBody").onclick = (e) => { if (e.target.tagName === "IMG") $("#hudScreen").classList.toggle("full"); };
+    watchConversation();
     $("#hudTap").onclick = () => document.getElementById("orb")?.click();   // talk to Jarvis from the HUD
     els.jobs.onclick = (e) => { const j = e.target.closest(".hjob"); if (!j) return;
       const id = +j.dataset.id; expanded.has(id) ? expanded.delete(id) : expanded.add(id); render(); };
   }
   running = true;
+  $("#hudClose").hidden = opts.closable === false;   // the HUD is the app's home screen: nowhere to close to
   if (!scene3d) {
     try {
       const THREE = await import(THREE_URL);

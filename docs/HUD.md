@@ -1,6 +1,8 @@
 # The HUD: see what Jarvis is working on
 
-A holographic view in the Jarvis web app. Tap **HUD** at the top of the app.
+A holographic view in the Jarvis web app. It is the app's home screen: opening the app shows the HUD.
+The old talk, dashboard and new-chat views are still there at `#dash` (add it to the end of the app's
+link); from there **HUD** at the top comes back.
 
 - **The core.** It glows, turns and reacts to the conversation: it swells with your voice while
   listening, spins faster while thinking, pulses while Jarvis speaks and dims in standby or night
@@ -14,6 +16,24 @@ A holographic view in the Jarvis web app. Tap **HUD** at the top of the app.
   in the iPhone's Clock app and show in the Dynamic Island instead).
 - **Live feed.** What Claude is doing right now: files it reads, commands it runs, what it says.
 - **Agenda.** Your next reminders and active watchers. Server memory, swap and disk along the top.
+- **Captions.** The last thing you said and Jarvis's answer, under the core, plus any link chip
+  ("Open Maps ↗") Jarvis offers.
+
+## Show Jarvis a photo or video, and let it show you one
+
+- **Camera button** (bottom right of the core): pick a photo or video, or take one. A chip says
+  "Photo attached". Then tap the core and ask about it ("what's this plant?"), or tap **Send** to just
+  say "Take a look at this." The attachment goes with your next question (within 15 minutes);
+  **✕** removes it. Photos are shrunk to 2000 px on the phone before upload.
+- **Videos** (up to 200 MB): the server takes 6 still frames and transcribes the first 3 minutes of
+  sound, and Jarvis looks at those (Claude can't watch video directly). Fine for "what happens in
+  this clip?", not for frame-by-frame detail.
+- **Jarvis shows you things** on a holographic screen in the HUD: "show me the Eiffel Tower" (a
+  picture from Wikipedia, or Wikimedia Commons), a direct image or video link, a YouTube video
+  (embedded), or a file on the server such as a chart a job made. Tap the picture for full screen,
+  **OPEN ↗** for the source page, **✕** to close it. If the app isn't open, the link goes to your
+  phone as a quiet Telegram message instead.
+- Files are kept on the server for 48 hours, then deleted.
 
 Shortcuts: open the app with `#hud` at the end of its link to go straight to the HUD (for example a
 second home-screen icon), or `#hud-demo` to see it with made-up data. It works on a laptop or big

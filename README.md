@@ -30,7 +30,8 @@ The full design and roadmap are in [docs/VISION.md](docs/VISION.md).
 | Timers & reminders | "Set a timer for 12 minutes", "Remind me at 5 to call Mom" (push notification) |
 | Memory | "Remember my sister's birthday is March 3rd" (kept across conversations) |
 | Weather, clipboard, system | "Do I need an umbrella?", "Summarise what I just copied", "How's my battery?" |
-| See it work | Tap **HUD** in the web app: a holographic view of running jobs, their progress, timers and live activity ([docs/HUD.md](docs/HUD.md)) |
+| See it work | The web app opens on the HUD: a holographic view of running jobs, their progress, timers and live activity ([docs/HUD.md](docs/HUD.md)) |
+| Pictures and video | Tap the camera in the HUD to show Jarvis a photo or video; ask "show me ..." and it puts a picture or video on the HUD's screen ([docs/HUD.md](docs/HUD.md)) |
 
 Because Claude Code can run commands and write code, it can usually find a way to do things that
 don't have a dedicated tool.
@@ -85,7 +86,8 @@ jarvis/
   __main__.py            entry point: serve / text / voice modes
   server.py              phone server (web app + API for iOS Shortcuts)
   web/index.html         the iPhone app: hands-free conversation UI
-  web/hud.js, hud.py     the HUD tab: 3D view of jobs, progress, timers and activity (docs/HUD.md)
+  web/hud.js, hud.py     the HUD (home screen): 3D view of jobs, progress, timers and activity (docs/HUD.md)
+  media.py               photos/videos you attach, and pictures Jarvis shows on the HUD (tools/media.py)
   runtime.py             wires everything together; every request goes fast path → Claude
   fastpath.py            instant commands without Claude (hold / quiet / what did I miss / job status)
   claude_code_brain.py   default brain: a lean, long-running Claude Code "talker" session

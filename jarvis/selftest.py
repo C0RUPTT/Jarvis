@@ -44,6 +44,13 @@ def main() -> int:
     assert snap["jobs"][0]["title"] == "Build a thing" and snap["jobs"][0]["done"] == 1, snap["jobs"]
     assert hud.snapshot(SimpleNamespace(user_name="sir", data_dir=tmp), None, announcer)["jobs"] == []
     assert hud.demo()["jobs"]
+    # pictures and video both ways: the tools are registered and the HUD has the screen and camera
+    from jarvis import media
+
+    assert "show_on_screen" in tools._TOOLS and "look_at_attachment" in tools._TOOLS, "media tools missing"
+    assert media.youtube_id("https://youtu.be/dQw4w9WgXcQ") == "dQw4w9WgXcQ"
+    hud_js = (Path(jarvis.server.__file__).parent / "web" / "hud.js").read_text()
+    assert "hudScreen" in hud_js and "/api/attach" in hud_js, "HUD screen/camera missing"
     print("selftest ok")
     return 0
 

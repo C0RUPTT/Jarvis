@@ -1238,7 +1238,8 @@
     hudView.hidden = !on;
     if (on) {
       (hud ||= import("/hud.js")).then(m => !hudView.hidden && m.start(hudView,
-        { demo: /[?&]demo=1/.test(location.search) || location.hash === "#hud-demo", onClose: () => show("talk") }))
+        { demo: /[?&]demo=1/.test(location.search) || location.hash === "#hud-demo", onClose: () => show("talk"),
+          closable: /^#dash/.test(location.hash) }))
         .catch(e => { hud = null; hudView.hidden = true; toast("Couldn't open the HUD: " + e.message); });
     } else if (hud) hud.then(m => m.stop()).catch(() => {});
   }
@@ -1251,7 +1252,7 @@
     $("reset").hidden = dash;
     clearInterval(timer);
     if (dash) { refresh(); timer = setInterval(refresh, 4000); }
-    try { localStorage.setItem("jarvis-tab", which === "hud" ? "talk" : which); } catch {}
+
   }
   $("tabTalk").onclick = () => show("talk");
   $("tabDash").onclick = () => show("dash");
@@ -1359,8 +1360,10 @@
     try { toast((await call("/api/control", { action: "update" })).result.split("\n")[0]); } catch (e) { toast(e.message); }
   };
 
-  let saved = null; try { saved = localStorage.getItem("jarvis-tab"); } catch {}
-  show(/^#hud/.test(location.hash) ? "hud" : saved === "dash" ? "dash" : "talk");
+  // The HUD is the home screen (it has the talk core, captions, the camera and the screen). The old
+  // Talk / Dashboard / Text views are still underneath: open the app with #dash to reach them.
+  if (/^#dash/.test(location.hash)) show("dash");
+  else show(token() ? "hud" : "talk");   // no token yet: the setup screen comes first
 })();
 </script>
 </body>
