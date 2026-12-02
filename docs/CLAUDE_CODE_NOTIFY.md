@@ -14,6 +14,9 @@ claude.ai › Code › environment menu › **Edit** the environment:
 
 New sessions, and old ones the next time they wake up, then report to Jarvis.
 
+For live step-by-step progress of Jarvis's background jobs in the HUD, also add the progress hook
+lines from [HUD.md](HUD.md#live-progress-from-cloud-jobs-one-time-setup) to the setup script.
+
 ## Claude Code on a computer (macOS / Linux)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/C0RUPTT/Jarvis/HEAD/scripts/claude-notify-hook.sh \

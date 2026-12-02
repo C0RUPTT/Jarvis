@@ -30,6 +30,20 @@ def main() -> int:
     assert fastpath.handle("what's the capital of France?", None) is None
     html = (Path(jarvis.server.__file__).parent / "web" / "index.html").read_text()
     assert "<script>" in html
+    # the HUD: its script is there, and its data snapshot builds (with and without jobs)
+    from jarvis import hud
+    from jarvis.jobs import Job, update_steps
+
+    assert "export async function start" in (Path(jarvis.server.__file__).parent / "web" / "hud.js").read_text()
+    steps = update_steps([], "TodoWrite", {"todos": [{"content": "a", "status": "completed"},
+                                                     {"content": "b", "activeForm": "Doing b", "status": "in_progress"}]})
+    assert steps == [{"text": "a", "status": "completed"}, {"text": "Doing b", "status": "in_progress"}], steps
+    job = Job(id=1, task="Build a thing\n\n---\nInstructions", status="running", started=1.0, steps=steps)
+    announcer = SimpleNamespace(mode="normal", night=False, _held=[])
+    snap = hud.snapshot(SimpleNamespace(user_name="sir", data_dir=tmp), SimpleNamespace(jobs={1: job}), announcer)
+    assert snap["jobs"][0]["title"] == "Build a thing" and snap["jobs"][0]["done"] == 1, snap["jobs"]
+    assert hud.snapshot(SimpleNamespace(user_name="sir", data_dir=tmp), None, announcer)["jobs"] == []
+    assert hud.demo()["jobs"]
     print("selftest ok")
     return 0
 

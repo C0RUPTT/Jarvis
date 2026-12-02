@@ -113,6 +113,17 @@
     background: var(--panel); border: 1px solid var(--accent); padding: 10px 16px; border-radius: 12px;
     max-width: 90vw; font-size: 14px; opacity: 0; transition: opacity .25s; pointer-events: none; }
   #toast.show { opacity: 1; }
+  #toast { z-index: 60; }
+  /* the HUD (web/hud.js) covers the whole screen; its own styles load with it */
+  header h1 { flex: none; } .tabs { min-width: 0; }
+  @media (max-width: 440px) {   /* five header buttons on a phone: a little tighter so "New" isn't cut off */
+    header h1 { letter-spacing: .22em; font-size: 14px; }
+    header .tabs { gap: 4px; } header .tabs button { padding: 5px 8px; font-size: 12.5px; }
+  }
+  @media (max-width: 380px) {
+    header h1 { letter-spacing: .12em; font-size: 13px; }
+    header .tabs { gap: 3px; } header .tabs button { padding: 5px 6px; font-size: 12px; }
+  }
 </style>
 </head>
 <body data-state="idle">
@@ -121,6 +132,7 @@
   <div class="tabs">
     <button id="tabTalk" type="button" class="active">Talk</button>
     <button id="tabDash" type="button">Dashboard</button>
+    <button id="tabHud" type="button">HUD</button>
     <button id="textToggle" type="button">Text</button>
     <button id="reset" type="button" aria-label="New chat">New</button>
   </div>
@@ -190,6 +202,7 @@
     <ul class="list" id="memory"></ul>
   </section>
 </main>
+<main id="hudView" hidden></main>
 <div id="toast"></div>
 
 <audio id="player" playsinline></audio>
@@ -1218,17 +1231,31 @@
     if (text !== undefined) e.textContent = text; return e; };
   const dur = (s) => s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 
+  // The HUD (holographic view of jobs, timers and activity) lives in hud.js, loaded only when opened.
+  const hudView = $("hudView");
+  let hud = null;
+  function showHud(on) {
+    hudView.hidden = !on;
+    if (on) {
+      (hud ||= import("/hud.js")).then(m => !hudView.hidden && m.start(hudView,
+        { demo: /[?&]demo=1/.test(location.search) || location.hash === "#hud-demo", onClose: () => show("talk") }))
+        .catch(e => { hud = null; hudView.hidden = true; toast("Couldn't open the HUD: " + e.message); });
+    } else if (hud) hud.then(m => m.stop()).catch(() => {});
+  }
+
   function show(which) {
     const dash = which === "dash";
+    showHud(which === "hud");
     dashView.hidden = !dash; talkView.hidden = dash;
     $("tabDash").classList.toggle("active", dash); $("tabTalk").classList.toggle("active", !dash);
     $("reset").hidden = dash;
     clearInterval(timer);
     if (dash) { refresh(); timer = setInterval(refresh, 4000); }
-    try { localStorage.setItem("jarvis-tab", which); } catch {}
+    try { localStorage.setItem("jarvis-tab", which === "hud" ? "talk" : which); } catch {}
   }
   $("tabTalk").onclick = () => show("talk");
   $("tabDash").onclick = () => show("dash");
+  $("tabHud").onclick = () => show("hud");
 
   function renderJob(j) {
     let box = jobEls.get(j.id);
@@ -1333,7 +1360,7 @@
   };
 
   let saved = null; try { saved = localStorage.getItem("jarvis-tab"); } catch {}
-  show(saved === "dash" ? "dash" : "talk");
+  show(/^#hud/.test(location.hash) ? "hud" : saved === "dash" ? "dash" : "talk");
 })();
 </script>
 </body>

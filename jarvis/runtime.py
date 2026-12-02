@@ -408,7 +408,8 @@ def build(config: Config, speak: Callable[[str], None] | None = None,
     if os.getenv("JARVIS_NOTIFY_LISTENER", "1") != "0":
         from . import notify_listener
 
-        notify_listener.start(config.notify_topic, rt.claude_code_finished, config.data_dir)
+        notify_listener.start(config.notify_topic, rt.claude_code_finished, config.data_dir,
+                              on_progress=(lambda d: jobs.progress(int(d.get("job") or 0), d)) if jobs else None)
     rt.claude_watch = rt._watch_default()
     ctx.extras["runtime"] = rt
     brain._runtime = rt   # lets /notifycheck show the announcement mode

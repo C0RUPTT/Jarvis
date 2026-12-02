@@ -113,6 +113,15 @@ def follow_up(session_url: str, message: str, job_id: int, cwd: str) -> str:
 
 def find_done(repo: str, job_id: int) -> tuple[str, str] | None:
     """Look for the 'jarvis-done: [job N]' commit on any branch. Returns (branch, summary)."""
+    return scan(repo, job_id)[0]
+
+
+def scan(repo: str, job_id: int, since: float = 0) -> tuple[tuple[str, str] | None, str]:
+    """One look at the repo's branches: ((branch, summary) of the 'jarvis-done: [job N]' commit or
+    None, and the first line of the newest other commit pushed after `since`, a progress milestone
+    for the HUD ('' if none). Same GitHub calls as before, so no extra cost."""
+    from datetime import datetime
+
     tok = github.token()
     headers = {"Authorization": f"Bearer {tok}", "User-Agent": "jarvis-assistant",
                "Accept": "application/vnd.github+json"}
@@ -120,14 +129,22 @@ def find_done(repo: str, job_id: int) -> tuple[str, str] | None:
     with urllib.request.urlopen(req, timeout=20) as resp:
         branches = json.load(resp)
     marker = f"jarvis-done: [job {job_id}]"
+    latest, latest_time = "", since
     for b in branches:
         req = urllib.request.Request(f"https://api.github.com/repos/{repo}/commits/{b['commit']['sha']}",
                                      headers=headers)
         with urllib.request.urlopen(req, timeout=20) as resp:
-            message = json.load(resp)["commit"]["message"]
+            commit = json.load(resp)["commit"]
+        message = commit["message"]
         if message.startswith(marker):
-            return b["name"], message[len(marker):].strip()
-    return None
+            return (b["name"], message[len(marker):].strip()), ""
+        try:
+            when = datetime.fromisoformat(commit["committer"]["date"].replace("Z", "+00:00")).timestamp()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if since and when > latest_time and not message.startswith("jarvis-done"):
+            latest, latest_time = message.strip().splitlines()[0][:120], when
+    return None, latest
 
 
 def checkout_branch(path: str, branch: str) -> None:

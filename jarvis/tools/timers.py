@@ -10,6 +10,16 @@ from . import tool
 
 _ids = itertools.count(1)
 _active: dict[int, tuple[threading.Timer, str, datetime]] = {}
+_set_at: dict[int, datetime] = {}   # when each timer was set, so the HUD can draw how much is left
+
+
+def active() -> list[dict]:
+    """Running timers for the HUD: id, message, when it was set and when it goes off (epoch seconds)."""
+    out = []
+    for i, (_, msg, when) in sorted(_active.items()):
+        start = _set_at.get(i, when)
+        out.append({"id": i, "message": msg, "set_at": start.timestamp(), "ends_at": when.timestamp()})
+    return out
 
 
 def _schedule(ctx, when: datetime, message: str) -> int:
@@ -17,6 +27,7 @@ def _schedule(ctx, when: datetime, message: str) -> int:
 
     def fire():
         _active.pop(timer_id, None)
+        _set_at.pop(timer_id, None)
         ctx.announce(message)
 
     delay = max(0.0, (when - datetime.now()).total_seconds())
@@ -24,6 +35,7 @@ def _schedule(ctx, when: datetime, message: str) -> int:
     t.daemon = True
     t.start()
     _active[timer_id] = (t, message, when)
+    _set_at[timer_id] = datetime.now()
     return timer_id
 
 
@@ -59,6 +71,7 @@ def list_timers(ctx):
 )
 def cancel_timer(ctx, timer_id: int):
     entry = _active.pop(timer_id, None)
+    _set_at.pop(timer_id, None)
     if not entry:
         return f"No timer #{timer_id}."
     entry[0].cancel()

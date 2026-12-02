@@ -260,6 +260,12 @@ def create_app(config: Config, speak_on_laptop: bool = False):
         return FileResponse(WEB_DIR / "sw.js", media_type="application/javascript",
                             headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
+    @app.get("/hud.js")
+    def hud_script():
+        """The HUD tab's drawing code, loaded only when the HUD is opened (so the voice app stays lean)."""
+        return FileResponse(WEB_DIR / "hud.js", media_type="application/javascript",
+                            headers={"Cache-Control": "no-cache"})
+
     @app.get("/api/recent")
     def recent(x_jarvis_token: str | None = Header(None)):
         """The last few exchanges from any channel (Siri, Telegram), so the app continues the chat."""
@@ -779,6 +785,14 @@ def create_app(config: Config, speak_on_laptop: bool = False):
             "memory": load_facts(config.data_dir),
             "stats": metrics.report(config.data_dir),
         }
+
+    @app.get("/api/hud")
+    def hud_state(demo: int = 0, x_jarvis_token: str | None = Header(None)):
+        """Everything the HUD draws, in one small snapshot (see hud.py). demo=1: made-up data."""
+        check(x_jarvis_token)
+        from . import hud
+
+        return hud.demo() if demo else hud.snapshot(config, rt.jobs, announcer)
 
     @app.post("/api/jobs")
     def new_job(payload: dict = Body(...), x_jarvis_token: str | None = Header(None)):

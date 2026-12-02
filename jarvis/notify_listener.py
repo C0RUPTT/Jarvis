@@ -2,8 +2,9 @@
 
 Claude Code sessions (cloud or on a computer) run a Stop hook that POSTs a small JSON message to
 https://ntfy.sh/<secret topic>. This listener keeps an outgoing connection to that topic and
-calls Runtime.claude_code_finished for each message. The topic name is the only secret, and all
-it allows is sending "done" pings.
+calls Runtime.claude_code_finished for each message. Jarvis's own cloud jobs also send live
+progress through it ({"kind": "progress", ...} from scripts/claude-progress-hook.py) for the HUD.
+The topic name is the only secret, and all it allows is sending "done" pings and progress lines.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import urllib.request
 STATUS: dict = {"topic": "", "connected_since": 0.0, "last_message": 0.0, "messages": 0, "last_error": ""}
 
 
-def start(topic: str, on_done, data_dir=None) -> None:
+def start(topic: str, on_done, data_dir=None, on_progress=None) -> None:
     STATUS["topic"] = topic
     # Remember the last ping we handled, so pings sent while Jarvis was restarting (every update
     # restarts it) are picked up afterwards instead of lost. ntfy keeps them for 12 hours.
@@ -54,6 +55,13 @@ def start(topic: str, on_done, data_dir=None) -> None:
                             data = json.loads(event.get("message") or "{}")
                         except json.JSONDecodeError:
                             data = {"summary": event.get("message", "")}
+                        if data.get("kind") == "progress":   # live job progress for the HUD
+                            if on_progress:
+                                try:
+                                    on_progress(data)
+                                except Exception as e:  # noqa: BLE001
+                                    print(f"[notify] bad progress message: {e}")
+                            continue
                         if not data.get("stop_hook_active"):
                             on_done(str(data.get("label", ""))[:60], str(data.get("summary", ""))[:4000],
                                     int(data.get("seconds", -1) or -1), str(data.get("session", ""))[:80])

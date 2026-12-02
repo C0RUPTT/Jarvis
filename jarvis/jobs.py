@@ -51,6 +51,9 @@ class Job:
     branch: str = ""                                # branch the cloud session finished on
     path: str = ""                                  # local folder of the repo, if any
     workspace: bool = False                         # runs in the private jarvis-workspace repo (no project)
+    steps: list = field(default_factory=list)       # the worker's to-do list: [{"text", "status"}] (HUD progress)
+    milestone: str = ""                             # latest commit the cloud session pushed (HUD)
+    progress_at: float = 0.0                        # when the last live progress arrived
 
     def describe(self) -> str:
         age = int(time.time() - (self.started or self.created))
@@ -130,6 +133,26 @@ class JobRunner:
             job.status = "cancelled"
             self._save()
         return f"Cancelled job #{job_id}."
+
+    def progress(self, job_id: int, data: dict) -> bool:
+        """Live progress from a cloud session's PostToolUse hook (scripts/claude-progress-hook.py, via
+        ntfy): what it's doing now and its to-do list. Only for a job that is still running."""
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if not job or job.status != "running":
+                return False
+            steps = clean_steps(data.get("steps"))
+            if steps is not None:
+                job.steps = steps
+            line = str(data.get("line") or "").strip().replace("\n", " ")[:200]
+            if line:
+                stamp = time.strftime("%H:%M:%S", time.localtime(float(data.get("time") or time.time())))
+                entry = f"{stamp}  {line}"
+                if not job.activity or job.activity[-1] != entry:
+                    job.activity = (job.activity + [entry])[-40:]
+            job.progress_at = time.time()
+            self._save()
+        return True
 
     def summary(self, limit: int = 8) -> str:
         jobs = sorted(self.jobs.values(), key=lambda j: j.id, reverse=True)[:limit]
@@ -316,10 +339,13 @@ class JobRunner:
         while time.time() < deadline and job.status == "running":
             time.sleep(60)
             try:
-                found = cloud.find_done(job.repo, job.id)
+                found, latest = cloud.scan(job.repo, job.id, since=job.started or 0)
             except Exception as e:  # noqa: BLE001 - GitHub hiccup; keep watching
                 self._note(job, f"(couldn't check GitHub: {e})")
                 continue
+            if latest and latest != job.milestone and job.status == "running":
+                job.milestone = latest     # the session pushed a commit: a milestone for the HUD
+                self._note(job, f"📌 Pushed: {latest}")
             if found:
                 job.branch, summary = found
                 cloud.checkout_branch(path, job.branch)
@@ -349,6 +375,12 @@ class JobRunner:
         for block in (event.get("message") or {}).get("content") or []:
             if block.get("type") == "tool_use":
                 args = block.get("input") or {}
+                steps = update_steps(job.steps, block.get("name") or "", args)
+                if steps is not None:
+                    with self._lock:
+                        job.steps = steps
+                        self._save()
+                    continue
                 detail = (args.get("command") or args.get("file_path") or args.get("path") or args.get("query")
                           or args.get("url") or args.get("pattern") or args.get("description") or "")
                 first_line = str(detail).strip().splitlines()[0] if str(detail).strip() else ""
@@ -365,13 +397,58 @@ class JobRunner:
         if not self.state_file.exists():
             return {}
         try:
-            return {d["id"]: Job(**d) for d in json.loads(self.state_file.read_text())}
+            known = set(Job.__dataclass_fields__)   # ignore fields from a newer/older version
+            return {d["id"]: Job(**{k: v for k, v in d.items() if k in known})
+                    for d in json.loads(self.state_file.read_text())}
         except (json.JSONDecodeError, TypeError):
             return {}
 
     def _save(self) -> None:
         recent = sorted(self.jobs.values(), key=lambda j: j.id)[-200:]
         self.state_file.write_text(json.dumps([asdict(j) for j in recent], indent=1))
+
+
+STEP_STATUSES = ("pending", "in_progress", "completed")
+
+
+def clean_steps(steps) -> list | None:
+    """A to-do list from outside (the progress hook), checked and trimmed. None = not given."""
+    if not isinstance(steps, list):
+        return None
+    out = []
+    for st in steps[:30]:
+        if isinstance(st, dict) and str(st.get("text") or "").strip():
+            status = st.get("status") if st.get("status") in STEP_STATUSES else "pending"
+            out.append({"text": str(st["text"]).strip()[:120], "status": status})
+    return out
+
+
+def update_steps(steps: list, tool: str, args: dict) -> list | None:
+    """Follow Claude Code's to-do list, the honest measure of progress: TodoWrite sends the whole
+    list; newer versions use TaskCreate / TaskUpdate (tasks numbered 1, 2, 3... in creation order).
+    Returns the new list, or None if this tool call isn't about the to-do list.
+    (scripts/claude-progress-hook.py does the same for cloud sessions.)"""
+    if tool == "TodoWrite":
+        return clean_steps([{"text": t.get("activeForm") if t.get("status") == "in_progress" and t.get("activeForm")
+                             else t.get("content"), "status": t.get("status")}
+                            for t in (args.get("todos") or []) if isinstance(t, dict)]) or []
+    if tool == "TaskCreate":
+        text = str(args.get("subject") or args.get("description") or "").strip()
+        return (list(steps) + [{"text": text[:120], "status": "pending", "id": str(len(steps) + 1)}])[:30] if text else None
+    if tool == "TaskUpdate":
+        tid, out = str(args.get("taskId") or args.get("id") or ""), []
+        for i, st in enumerate(steps):
+            st = dict(st)
+            if str(st.get("id") or i + 1) == tid:
+                if args.get("status") == "deleted":
+                    continue
+                if args.get("status") in STEP_STATUSES:
+                    st["status"] = args["status"]
+                if args.get("subject"):
+                    st["text"] = str(args["subject"])[:120]
+            out.append(st)
+        return out
+    return None
 
 
 PREVIEW_DIRS = ("", "dist", "build", "public", "out", "site", "docs")
