@@ -46,6 +46,10 @@
   <section id="s1">
     <h2><span class="tick" id="t1"></span>1 · Kroger developer app</h2>
     <div id="keysDone" class="state" hidden></div>
+    <div id="uriAlways" hidden>
+      <label>Redirect URI (must match your Kroger app exactly)</label>
+      <div class="uri"><span id="redirect2">…</span><button class="ghost" id="copy2" type="button">Copy</button></div>
+    </div>
     <div id="keysForm">
       <p>Fred Meyer is part of Kroger, whose free developer program lets Jarvis use your cart. One-time, about 5 minutes:</p>
       <ol>
@@ -98,7 +102,8 @@
   const msg = (id, text, ok) => { const m = $(id); m.textContent = text || ""; m.className = "msg " + (ok ? "ok" : "bad"); };
 
   function render(s) {
-    $("redirect").textContent = s.redirect_uri;
+    $("redirect").textContent = s.redirect_uri; $("redirect2").textContent = s.redirect_uri;
+    $("uriAlways").hidden = !s.keys;
     $("t1").textContent = s.keys ? "✓" : ""; $("t2").textContent = s.connected ? "✓" : ""; $("t3").textContent = s.store ? "✓" : "";
     $("s1").classList.toggle("done", s.keys);
     $("keysForm").hidden = s.keys;
@@ -116,6 +121,7 @@
   }
 
   $("copy").onclick = async () => { try { await navigator.clipboard.writeText($("redirect").textContent); $("copy").textContent = "Copied"; } catch (e) { $("copy").textContent = "Select it"; } };
+  $("copy2").onclick = async () => { try { await navigator.clipboard.writeText($("redirect2").textContent); $("copy2").textContent = "Copied"; } catch (e) { $("copy2").textContent = "Select it"; } };
   $("saveKeys").onclick = async () => {
     $("saveKeys").disabled = true; msg("m1", "Checking the keys with Kroger…", true);
     try { await api("/api/kroger/keys", { method: "POST", body: JSON.stringify({ client_id: $("cid").value, client_secret: $("csec").value }) });
@@ -140,7 +146,7 @@
   };
   $("zip").addEventListener("keydown", (e) => { if (e.key === "Enter") $("findStores").click(); });
 
-  if (params.get("error")) msg("m2", "Login didn't finish: " + params.get("error"));
+  if (params.get("error")) msg("m2", "Login didn't finish: " + params.get("error") + " If it mentions the redirect URI, compare the one shown in step 1 with your Kroger app's, character for character.");
   refresh();
 })();
 </script>
