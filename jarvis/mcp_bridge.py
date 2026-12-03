@@ -14,7 +14,7 @@ from . import tools
 # Claude Code already has better built-in versions of these (with its own permission checks).
 SKIP_FOR_CLAUDE_CODE = {"run_command", "read_file", "write_file", "list_directory", "find_files"}
 
-_TYPES = {"string": str, "integer": int, "boolean": bool, "number": float}
+_TYPES = {"string": str, "integer": int, "boolean": bool, "number": float, "array": list, "object": dict}
 
 
 def _make_handler(t: tools.Tool, ctx: tools.Context):

@@ -18,8 +18,8 @@ from pathlib import Path
 
 # FastAPI must be imported at module level: with `from __future__ import annotations` the endpoint
 # annotations (e.g. UploadFile) are resolved from this module's globals.
-from fastapi import Body, FastAPI, File, Header, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import Body, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
 from . import fastpath, metrics, runtime, siritrace, spoken
 from .config import Config
@@ -88,7 +88,6 @@ def create_app(config: Config, speak_on_laptop: bool = False):
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
     app = FastAPI(title="Jarvis", docs_url=None, redoc_url=None)
 
-    from fastapi import Request
     from fastapi.responses import JSONResponse
 
     @app.exception_handler(Exception)
@@ -807,6 +806,83 @@ def create_app(config: Config, speak_on_laptop: bool = False):
                               if item else None)
         snap["shown"] = media.shown()
         return snap
+
+    # ---- Shopping: Fred Meyer (Kroger API) setup. See shopping.py and docs/SHOPPING.md.
+    def kroger_redirect(request) -> str:
+        from .admin import public_host
+
+        host = public_host() or request.headers.get("host") or f"localhost:{config.port}"
+        return f"https://{host}/kroger/callback"
+
+    def shop_call(fn):
+        from . import shopping
+
+        try:
+            return fn()
+        except shopping.ShoppingError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.get("/kroger")
+    def kroger_page():
+        return FileResponse(WEB_DIR / "kroger.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/kroger/status")
+    def kroger_status(request: Request, x_jarvis_token: str | None = Header(None)):
+        from . import shopping
+
+        check(x_jarvis_token)
+        return {**shopping.status(config.data_dir), "redirect_uri": kroger_redirect(request)}
+
+    @app.post("/api/kroger/keys")
+    def kroger_keys(payload: dict = Body(...), x_jarvis_token: str | None = Header(None)):
+        from . import shopping
+
+        check(x_jarvis_token)
+        shop_call(lambda: shopping.set_keys(config.data_dir, str(payload.get("client_id", "")),
+                                            str(payload.get("client_secret", ""))))
+        shop_call(lambda: shopping.app_token(config.data_dir))   # proves the keys work
+        return {"ok": True}
+
+    @app.get("/api/kroger/login")
+    def kroger_login(request: Request, x_jarvis_token: str | None = Header(None)):
+        from . import shopping
+
+        check(x_jarvis_token)
+        return {"url": shop_call(lambda: shopping.login_url(config.data_dir, kroger_redirect(request)))}
+
+    @app.get("/kroger/callback")
+    def kroger_callback(request: Request, code: str = "", state: str = "", error: str = "",
+                        error_description: str = ""):
+        """Kroger sends the browser back here after login (no Jarvis token: the one-time state
+        value proves it's the login Jarvis started)."""
+        from urllib.parse import quote
+
+        from . import shopping
+
+        if error or not code:
+            return RedirectResponse("/kroger?error=" + quote(error_description or error or "No login code"))
+        try:
+            shopping.finish_login(config.data_dir, code, state, kroger_redirect(request))
+        except shopping.ShoppingError as e:
+            return RedirectResponse("/kroger?error=" + quote(str(e)))
+        return RedirectResponse("/kroger?connected=1")
+
+    @app.get("/api/kroger/stores")
+    def kroger_stores(zip: str = Query(""), x_jarvis_token: str | None = Header(None)):
+        from . import shopping
+
+        check(x_jarvis_token)
+        return {"stores": shop_call(lambda: shopping.find_stores(config.data_dir, zip))}
+
+    @app.post("/api/kroger/store")
+    def kroger_store(payload: dict = Body(...), x_jarvis_token: str | None = Header(None)):
+        from . import shopping
+
+        check(x_jarvis_token)
+        if not str(payload.get("locationId", "")).strip():
+            raise HTTPException(status_code=400, detail="No store")
+        shopping.set_store(config.data_dir, payload)
+        return {"ok": True}
 
     @app.post("/api/attach")
     def attach(file: UploadFile = File(...), x_jarvis_token: str | None = Header(None)):

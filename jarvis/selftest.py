@@ -51,6 +51,13 @@ def main() -> int:
     assert media.youtube_id("https://youtu.be/dQw4w9WgXcQ") == "dQw4w9WgXcQ"
     hud_js = (Path(jarvis.server.__file__).parent / "web" / "hud.js").read_text()
     assert "hudScreen" in hud_js and "/api/attach" in hud_js, "HUD screen/camera missing"
+    # shopping: tools registered, Walmart links built, setup page present
+    from jarvis import shopping
+
+    assert {"fredmeyer_search", "fredmeyer_add_to_cart", "walmart_cart_link", "shopping_setup"} <= set(tools._TOOLS)
+    link, bad = shopping.walmart_cart_link([{"item": "https://www.walmart.com/ip/Paper-Towels/123456789", "quantity": 2}])
+    assert link.endswith("123456789|2") and not bad, link
+    assert (Path(jarvis.server.__file__).parent / "web" / "kroger.html").exists(), "shopping setup page missing"
     print("selftest ok")
     return 0
 
