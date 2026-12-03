@@ -9,7 +9,16 @@
 <meta name="apple-mobile-web-app-title" content="Jarvis">
 <meta name="theme-color" content="#05080d">
 <title>Jarvis</title>
+<link rel="modulepreload" href="/hud.js">
+<script>
+  // The HUD is the home screen: hide the talk view from the very first frame so it doesn't flash
+  // while hud.js loads (cleared once the HUD is up, or if it can't open).
+  try { if (!/^#dash/.test(location.hash) && (/[?&]token=/.test(location.search) || localStorage.getItem("jarvis-token")))
+    document.documentElement.classList.add("boot-hud"); } catch (e) {}
+</script>
 <style>
+html.boot-hud, html.boot-hud body { background: radial-gradient(ellipse at 50% 28%, #0a2030 0%, #03070c 55%, #000 100%) fixed #000; }
+html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
   :root {
     --bg: #05080d; --panel: #0b121b; --text: #d8e6f2; --muted: #6f8597;
     --accent: #4cc9f0; --accent-2: #f72585; --ok: #80ed99; --line: #16222f;
@@ -1234,13 +1243,17 @@
   // The HUD (holographic view of jobs, timers and activity) lives in hud.js, loaded only when opened.
   const hudView = $("hudView");
   let hud = null;
+  const endBoot = () => document.documentElement.classList.remove("boot-hud");
+  setTimeout(endBoot, 8000);   // never leave a blank screen if the HUD is very slow
   function showHud(on) {
     hudView.hidden = !on;
+    if (!on) endBoot();
     if (on) {
       (hud ||= import("/hud.js")).then(m => !hudView.hidden && m.start(hudView,
         { demo: /[?&]demo=1/.test(location.search) || location.hash === "#hud-demo", onClose: () => show("talk"),
           closable: /^#dash/.test(location.hash) }))
-        .catch(e => { hud = null; hudView.hidden = true; toast("Couldn't open the HUD: " + e.message); });
+        .then(endBoot)
+        .catch(e => { hud = null; hudView.hidden = true; endBoot(); toast("Couldn't open the HUD: " + e.message); });
     } else if (hud) hud.then(m => m.stop()).catch(() => {});
   }
 
