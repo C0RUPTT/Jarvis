@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -104,7 +105,7 @@ def occurrences(data: bytes, now: datetime | None = None) -> dict[str, dict]:
         dtend = _as_dt(ev.decoded("dtend")) if ev.get("dtend") else None
         if dtend is None:
             dtend = dtstart + (timedelta(days=1) if not isinstance(dtstart, datetime) else timedelta(hours=1))
-        fields = {"summary": str(ev.get("summary", "") or "Event"), "dtstart": dtstart, "dtend": dtend,
+        fields = {"summary": clean_title(str(ev.get("summary", "") or "")), "dtstart": dtstart, "dtend": dtend,
                   "location": str(ev.get("location", "") or ""), "description": str(ev.get("description", "") or "")}
         found.append((str(ev.get("uid", "")), fields))
     # A one-off event is known by its UID, so a moved shift is "changed", not removed + added. Repeats
@@ -113,6 +114,27 @@ def occurrences(data: bytes, now: datetime | None = None) -> dict[str, dict]:
     for uid, _ in found:
         counts[uid] = counts.get(uid, 0) + 1
     return {(uid if uid and counts[uid] == 1 else f"{uid}|{f['dtstart'].isoformat()}"): f for uid, f in found}
+
+
+TITLE_VERSION = 2   # bump when clean_title changes: the next sync quietly re-titles everything
+_APP_PREFIX = re.compile(r"^\s*(?:hot\s*schedules|hs)\b\s*[:\-–—|/·•]*\s*", re.I)
+_SEP = re.compile(r"\s*[\-–—:|/·•]\s*")
+
+
+def clean_title(title: str) -> str:
+    """Tidy shift titles from scheduling apps: drop a leading "HotSchedules" and repeated parts,
+    e.g. "HotSchedules: Server - Server" -> "Server", "HotSchedules Server Server" -> "Server"."""
+    t = _APP_PREFIX.sub("", title.strip())
+    parts = [p for p in _SEP.split(t) if p]
+    kept: list[str] = []
+    for p in parts:
+        if not kept or p.lower() != kept[-1].lower():
+            kept.append(p)
+    if len(kept) < len(parts):   # only rewrite separators when something repeated
+        t = " - ".join(kept)
+    words = t.split()
+    t = " ".join(w for i, w in enumerate(words) if i == 0 or w.lower() != words[i - 1].lower())
+    return t or "Shift"
 
 
 def _fingerprint(f: dict) -> str:
@@ -229,11 +251,12 @@ def sync_all(data_dir: Path, apple=None, announce=None, now: datetime | None = N
         for feed in feeds:
             if only and feed["name"].lower() != only.lower():
                 continue
-            first = not feed.get("last_sync")
+            # first sync, or titles tidied differently since last time: update quietly, no message
+            first = not feed.get("last_sync") or feed.get("title_version") != TITLE_VERSION
             try:
                 apple = apple or ICloud()
                 r = sync_feed(feed, apple, now)
-                feed.update(last_sync=time.time(), last_error="")
+                feed.update(last_sync=time.time(), last_error="", title_version=TITLE_VERSION)
                 n = len(feed.get("events", {}))
                 bits = [f"{len(r[k])} {k}" for k in ("added", "changed", "removed") if r[k]]
                 lines.append(f"{feed['name']}: " + (", ".join(bits) if bits else "no changes")
