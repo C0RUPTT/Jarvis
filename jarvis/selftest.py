@@ -58,6 +58,16 @@ def main() -> int:
     link, bad = shopping.walmart_cart_link([{"item": "https://www.walmart.com/ip/Paper-Towels/123456789", "quantity": 2}])
     assert link.endswith("123456789|2") and not bad, link
     assert (Path(jarvis.server.__file__).parent / "web" / "kroger.html").exists(), "shopping setup page missing"
+    # calendar feeds: tools registered; a tiny feed parses with its recurring event expanded
+    from jarvis import calfeeds
+
+    assert {"add_calendar_feed", "sync_calendar_feeds", "remove_calendar_feed"} <= set(tools._TOOLS)
+    from datetime import datetime as _dt, timezone as _tz
+
+    sample = (b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:x\r\nDTSTART:20300107T170000Z\r\n"
+              b"DTEND:20300107T230000Z\r\nRRULE:FREQ=WEEKLY;COUNT=2\r\nSUMMARY:Shift\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    assert len(calfeeds.occurrences(sample, _dt(2030, 1, 1, tzinfo=_tz.utc))) == 2
+    assert calfeeds.normalize_url("webcal://x.test/a.ics") == "https://x.test/a.ics"
     print("selftest ok")
     return 0
 

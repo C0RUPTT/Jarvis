@@ -33,6 +33,7 @@ The full design and roadmap are in [docs/VISION.md](docs/VISION.md).
 | See it work | The web app opens on the HUD: a holographic view of running jobs, their progress, timers and live activity ([docs/HUD.md](docs/HUD.md)) |
 | Pictures and video | Tap the camera in the HUD to show Jarvis a photo or video; ask "show me ..." and it puts a picture or video on the HUD's screen ([docs/HUD.md](docs/HUD.md)) |
 | Shopping | "Add eggs and milk to my Fred Meyer cart": fills your real cart for curbside pickup; Walmart via a one-tap cart link. You check out ([docs/SHOPPING.md](docs/SHOPPING.md)) |
+| Work schedule | Copies a calendar link (e.g. HotSchedules shifts via Google) into Apple Calendar every hour ([docs/CALENDAR_FEEDS.md](docs/CALENDAR_FEEDS.md)) |
 
 Because Claude Code can run commands and write code, it can usually find a way to do things that
 don't have a dedicated tool.
@@ -89,6 +90,7 @@ jarvis/
   web/index.html         the iPhone app: hands-free conversation UI
   web/hud.js, hud.py     the HUD (home screen): 3D view of jobs, progress, timers and activity (docs/HUD.md)
   media.py               photos/videos you attach, and pictures Jarvis shows on the HUD (tools/media.py)
+  calfeeds.py            calendar links (work shifts) mirrored into Apple Calendar hourly (tools/calfeeds.py)
   shopping.py            Fred Meyer cart (Kroger API) and Walmart cart links (tools/shopping.py, web/kroger.html)
   runtime.py             wires everything together; every request goes fast path → Claude
   fastpath.py            instant commands without Claude (hold / quiet / what did I miss / job status)

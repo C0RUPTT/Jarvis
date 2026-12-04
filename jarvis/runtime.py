@@ -395,6 +395,9 @@ def build(config: Config, speak: Callable[[str], None] | None = None,
     from . import backup
 
     backup.start_nightly(config, announcer.announce)
+    from . import calfeeds
+
+    calfeeds.start(config, lambda text: announcer.announce(text, quiet=True))
     brain = make_brain(ctx, on_interim)
     rt = Runtime(config=config, announcer=announcer, ctx=ctx, brain=brain, jobs=jobs, telegram=None)
     rt._load_awaiting()
