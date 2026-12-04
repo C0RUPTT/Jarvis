@@ -175,6 +175,11 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
     <div id="jobs"></div>
   </section>
 
+  <section class="card" id="devCard" hidden>
+    <h2>Jarvis development</h2>
+    <div id="devList"></div>
+  </section>
+
   <section class="card">
     <h2>Controls</h2>
     <div class="row"><span class="label">Notifications</span>
@@ -1332,6 +1337,25 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
     $("jobCount").textContent = d.jobs.length ? `${running} running · ${d.jobs.length} recent` : "";
     if (!d.jobs.length && !list.querySelector(".empty")) list.append(el("p", "empty", "No coding jobs yet. Describe one above, or just ask Jarvis."));
     if (d.jobs.length) list.querySelectorAll(".empty").forEach(e => e.remove());
+    // work sent to Jarvis development
+    const dev = d.dev || [];
+    $("devCard").hidden = !dev.length;
+    $("devList").replaceChildren(...dev.map(i => {
+      const box = el("div", "job");
+      const label = { waiting: "needs you", working: "working" }[i.status] || i.status;
+      box.innerHTML = `<div class="head"><span class="pill"></span><span class="num"></span><span class="time"></span></div>
+        <div class="task"></div><div class="result"></div><div class="result q"></div>
+        <a class="small cloud" target="_blank" rel="noopener" hidden>Watch session ↗</a>`;
+      const pill = box.querySelector(".pill");
+      pill.className = `pill ${i.status === "working" ? "running" : i.status === "waiting" ? "queued" : i.status}`;
+      pill.textContent = label;
+      box.querySelector(".num").textContent = i.title;
+      box.querySelector(".time").textContent = "sent " + new Date(i.sent * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      box.querySelector(".task").textContent = i.note || "";
+      const q = box.querySelector(".q"); q.textContent = i.question ? "Question for you: " + i.question : ""; q.hidden = !i.question;
+      const a = box.querySelector(".cloud"); a.hidden = !i.url; if (i.url) a.href = i.url;
+      return box;
+    }));
     // controls
     setSeg("segMode", d.mode); setSeg("segWatch", d.claude_watch);
     $("wakeBtn").hidden = !d.night;

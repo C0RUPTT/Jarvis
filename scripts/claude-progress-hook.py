@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Claude Code "PostToolUse" hook: live progress of a Jarvis background job for the HUD.
 
-Only in sessions Jarvis started (their brief contains "jarvis-done: [job N]"). Posts
-{kind: "progress", job, line, steps} to JARVIS_NOTIFY_URL, the same private ntfy topic as the
+Only in sessions Jarvis started (their brief contains "jarvis-done: [job N]"), or for requests
+Jarvis sent to the Jarvis development session ("jarvis-dev: [request N]"). Posts
+{kind: "progress", job (or dev), line, steps} to JARVIS_NOTIFY_URL, the same private ntfy topic as the
 "done" hook. Frugal, because ntfy.sh limits free use: the to-do list when it changes (at most every
 10 s) and otherwise one "what it's doing" line every 45 s. Never blocks or slows Claude down: it
 sends from a background process and does nothing at all if anything goes wrong."""
@@ -19,6 +20,7 @@ try:
         st = json.load(open(state_file))
     except Exception:
         st = {"job": None, "pos": 0, "steps": [], "sent_steps": None, "steps_at": 0, "line_at": 0}
+    st.setdefault("dev", None)
     # Which Jarvis job is this? The newest brief (a prompt, not tool output) with Jarvis's marker.
     # The transcript is read incrementally, whole lines only.
     try:
@@ -28,7 +30,7 @@ try:
         chunk = chunk[:chunk.rfind(b"\n") + 1]
         st["pos"] += len(chunk)
         for raw in chunk.splitlines():
-            if b"jarvis-done: [job" not in raw:
+            if b"jarvis-done: [job" not in raw and b"jarvis-dev: [request" not in raw:
                 continue
             entry = json.loads(raw)
             content = (entry.get("message") or {}).get("content") if entry.get("type") == "user" else None
@@ -36,11 +38,15 @@ try:
                 if any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
                     continue
                 content = " ".join(str(c.get("text") or "") for c in content if isinstance(c, dict))
-            for m in re.finditer(r"jarvis-done: \[job (\d+)\]", content or ""):
-                st["job"] = int(m.group(1))
+            for m in re.finditer(r"jarvis-(done|dev): \[(?:job|request) (\d+)\]", content or ""):
+                # the newest marker wins: a new request in the same session restarts its steps
+                kind, n = ("job", "dev")[m.group(1) == "dev"], int(m.group(2))
+                if st.get(kind) != n:
+                    st["steps"], st["sent_steps"] = [], None
+                st["job"], st["dev"] = (n, None) if kind == "job" else (None, n)
     except Exception:
         pass
-    if not st["job"]:
+    if not st["job"] and not st["dev"]:
         json.dump(st, open(state_file, "w"))
         sys.exit(0)
 
@@ -68,7 +74,8 @@ try:
               or args.get("query") or args.get("url") or args.get("pattern") or args.get("subject") or "")
     line = f"{tool}: {str(detail).strip().splitlines()[0][:120]}" if str(detail).strip() else tool
     now = time.time()
-    msg = {"kind": "progress", "job": st["job"], "time": int(now)}
+    msg = {"kind": "progress", "time": int(now)}
+    msg.update({"job": st["job"]} if st["job"] else {"dev": st["dev"]})
     if st["steps"] != st["sent_steps"] and now - st["steps_at"] >= 10:
         msg["steps"], st["sent_steps"], st["steps_at"] = st["steps"], st["steps"], now
     if now - st["line_at"] >= 45:

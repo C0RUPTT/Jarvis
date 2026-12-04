@@ -126,6 +126,8 @@ class Runtime:
         sid = claude_sessions.normalize(session) if session else ""
         if sid and claude_sessions.is_side_run(label):
             return "ignored (a helper run inside that session, not its reply)"
+        if sid:
+            self._jarvis_work_finished(sid, summary)
         if sid and sid in self.awaiting and \
                 time.time() - self._awaiting_since.get(sid, 0) < self.AWAIT_HOURS * 3600:
             # A reply to something the user sent through Jarvis: always read it out, however quick.
@@ -146,6 +148,19 @@ class Runtime:
         if self.claude_watch == "once":
             self.set_claude_watch(self._watch_default())
         return "announced"
+
+    def _jarvis_work_finished(self, sid: str, summary: str) -> None:
+        """A session finished a turn: if it was working on Jarvis itself, update the request's status
+        for the web app, and install the change it pushed as soon as that's safe (no /update)."""
+        from . import admin, claude_sessions, devwork
+
+        try:
+            finished = devwork.session_finished(self.config.data_dir, sid, summary)
+            dev = claude_sessions.dev_session(self.config.data_dir)
+            if finished or (dev and dev["id"] == sid):
+                admin.apply_when_ready(self, why=f"Jarvis session {sid}")
+        except Exception as e:  # noqa: BLE001 - tracking must never break the reply
+            print(f"[devwork] {e}")
 
     def _deliver_long(self, intro: str, body: str, context: str = "") -> None:
         """Speak a short version of a long reply and send the whole thing to the phone, never cut
@@ -346,6 +361,9 @@ def build(config: Config, speak: Callable[[str], None] | None = None,
           on_interim: Callable[[str], None] | None = None,
           confirm: Callable[[str], bool] | None = None,
           telegram: bool = True) -> Runtime:
+    from . import admin
+
+    admin.boot_check()   # a new version that keeps failing to start is rolled back here
     metrics.init(config.data_dir)
     from . import github
 
@@ -374,6 +392,13 @@ def build(config: Config, speak: Callable[[str], None] | None = None,
                 host = admin.public_host()
                 if host:
                     body += f"\nTry it: https://{host}/preview/{job.preview}"
+            if job.repo and not job.workspace and job.status == "done":
+                from .tools.selfimprove import _repo
+
+                if job.repo.lower() == _repo().lower():   # a change to Jarvis itself: install it when safe
+                    from . import admin
+
+                    admin.apply_when_ready(rt, why=f"job {job.id}")
             if job.quiet:
                 announcer.announce(f"Job {job.id} {verb}. {body}", quiet=True)
                 return
@@ -411,11 +436,39 @@ def build(config: Config, speak: Callable[[str], None] | None = None,
     if os.getenv("JARVIS_NOTIFY_LISTENER", "1") != "0":
         from . import notify_listener
 
-        notify_listener.start(config.notify_topic, rt.claude_code_finished, config.data_dir,
-                              on_progress=(lambda d: jobs.progress(int(d.get("job") or 0), d)) if jobs else None)
+        def on_progress(d: dict):
+            if d.get("dev"):   # a Jarvis development request in the dev session
+                from . import devwork
+
+                return devwork.progress(config.data_dir, int(d.get("dev") or 0), d)
+            return jobs.progress(int(d.get("job") or 0), d) if jobs else False
+
+        notify_listener.start(config.notify_topic, rt.claude_code_finished, config.data_dir, on_progress=on_progress)
     rt.claude_watch = rt._watch_default()
     ctx.extras["runtime"] = rt
     brain._runtime = rt   # lets /notifycheck show the announcement mode
+
+    # Every Telegram /command, also usable by voice, the web app and Siri (run_jarvis_command).
+    from . import devwork
+
+    def jobs_and_dev():
+        return "\n\n".join([jobs.summary() if jobs else "No background jobs in this mode.",
+                             devwork.describe(config.data_dir, jobs)])
+
+    commands = {
+        **admin.commands(config, jobs, brain),
+        "jobs": jobs_and_dev,
+        "reset": lambda: (brain.reset(), "New conversation started.")[1],
+        "quiet": lambda: announcer.set_mode("quiet"),
+        "hold": lambda: announcer.set_mode("hold"),
+        "normal": lambda: announcer.set_mode("normal"),
+    }
+    ctx.extras["commands"] = commands
+    try:   # requests already in flight before this version tracked them show up too
+        dev = claude_sessions_dev(config.data_dir)
+        devwork.backfill(config.data_dir, dict(rt._awaiting_since), jobs, dev["id"] if dev else "")
+    except Exception as e:  # noqa: BLE001
+        print(f"[devwork] backfill: {e}")
 
     if telegram and config.telegram_token and config.telegram_user_id:
         from .telegram import TelegramBot
@@ -426,16 +479,7 @@ def build(config: Config, speak: Callable[[str], None] | None = None,
         bot.on_text = rt.ask
         bot.transcribe = rt.transcribe
         bot.synthesize = lambda text: synthesize_mp3(text, config.online_voice)
-        from . import admin
-
-        bot.commands = {
-            **admin.commands(config, jobs, brain),
-            "jobs": lambda: jobs.summary() if jobs else "No background jobs in this mode.",
-            "reset": lambda: (brain.reset(), "New conversation started.")[1],
-            "quiet": lambda: announcer.set_mode("quiet"),
-            "hold": lambda: announcer.set_mode("hold"),
-            "normal": lambda: announcer.set_mode("normal"),
-        }
+        bot.commands = commands
         if os.getenv("JARVIS_AUTO_UPDATE", "1") != "0" and (Path(__file__).parent.parent / ".git").exists():
             admin.auto_update_loop(rt)
         try:
@@ -444,7 +488,21 @@ def build(config: Config, speak: Callable[[str], None] | None = None,
             bot.start()
             rt.telegram = bot
             brain._telegram = bot   # lets /voicechime send the clip
-            admin.report_update(lambda text: announcer.announce(text, reply=True))
         except RuntimeError as e:
             print(f"[telegram] not started: {e}")
+    if telegram:   # after an update: confirm it stayed up, say so, run its follow-up steps
+        def send_followup(text: str) -> None:
+            if rt.telegram is not None:
+                rt.telegram.send(text)
+            else:
+                announcer.announce(text, quiet=True)
+
+        admin.report_update(lambda text: announcer.announce(text, reply=True),
+                            after_healthy=lambda: admin.run_followups(config.data_dir, commands, send_followup))
     return rt
+
+
+def claude_sessions_dev(data_dir: Path):
+    from . import claude_sessions
+
+    return claude_sessions.dev_session(data_dir)

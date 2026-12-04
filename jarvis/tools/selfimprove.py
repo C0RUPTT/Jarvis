@@ -44,28 +44,35 @@ def _repo() -> str:
     ["problem", "desired"],
 )
 def improve_jarvis(ctx, problem: str, desired: str):
-    from .. import claude_sessions
+    from .. import claude_sessions, devwork
 
     branch, repo = _branch(), _repo()
+    data_dir = ctx.config.data_dir
+    dev = claude_sessions.dev_session(data_dir)
+    entry = devwork.add(data_dir, desired, via="session" if dev else "job", session=dev["id"] if dev else "")
     request = (
         "Jarvis improvement request from the user, sent by voice through Jarvis.\n\n"
         f"What went wrong: {problem}\n\nWhat should happen instead: {desired}\n\n"
         f"Please implement this in the Jarvis repo ({repo}), run `python -m jarvis.selftest` plus a "
         f"focused test of the change, then commit and push to the branch the server runs: {branch}. "
-        "The server installs it automatically within about 15 minutes (it rolls back if the self-test "
-        "fails). If the user needs to do anything on their phone, say so. Finish with a two-sentence "
-        "summary written to be read aloud."
+        "Once it's pushed, Jarvis installs it by itself as soon as nobody is mid-conversation (it rolls "
+        "back if the self-test fails), so don't tell the user to send /update. If the user needs to do "
+        "anything on their phone, say so. Finish with a two-sentence summary written to be read aloud, "
+        f"and mention 'dev request #{entry['id']}' in it.\n\n"
+        f"(Progress tracking for Jarvis's dashboard: {devwork.marker(entry['id'])})"
     )
-    dev = claude_sessions.find(ctx.config.data_dir, "Jarvis")
     if dev:
         error = claude_sessions.send(dev["id"], request)
         if not error:
             rt = ctx.extras.get("runtime")
             if rt is not None:
                 rt.await_reply(dev["id"])
-            return "Sent to the Jarvis development session; its reply will be read out when it's done."
+            return (f"Sent to the Jarvis development session (dev request #{entry['id']}); you can follow it "
+                    "in the web app, and its reply will be read out when it's done.")
     jobs = ctx.extras.get("jobs")
     if jobs is None:
+        devwork._update(data_dir, entry["id"], status="failed", note="Couldn't reach the Jarvis session.")
         return "I couldn't reach the Jarvis session, and background jobs aren't available here."
     job = jobs.submit(request, repo=repo)
-    return f"Started job {job.id} on {repo} to make the change; you'll hear when it's done."
+    devwork.attach_job(data_dir, entry["id"], job.id)
+    return f"Started job {job.id} on {repo} to make the change; you can follow it in the web app, and you'll hear when it's done."

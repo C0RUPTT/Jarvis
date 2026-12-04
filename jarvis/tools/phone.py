@@ -115,5 +115,5 @@ def call_contact(ctx, name: str):
     url = f"shortcuts://run-shortcut?name={quote(CALL_SHORTCUT)}&input=text&text={quote(name)}"
     open_on_phone(ctx, url, f"Call {name}")
     return (f"The phone is running the '{CALL_SHORTCUT}' Shortcut for '{name}'. Say e.g. 'Calling {name}.' "
-            f"If they say nothing happened, the Shortcut isn't set up yet: tell them to send /callsetup "
-            f"in Telegram for the steps (about two minutes).")
+            f"If they say nothing happened, the Shortcut isn't set up yet: send them the steps "
+            f"(run_jarvis_command callsetup; about two minutes).")

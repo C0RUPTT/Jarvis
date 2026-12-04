@@ -63,12 +63,23 @@ def send_to_claude_session(ctx, session: str, message: str):
         if not match:
             return f"I don't know a session for '{session}' yet. Ask the user for its link, or list_claude_sessions."
         target = match["id"]
+    from .. import devwork
+
+    sid = claude_sessions.normalize(target)
+    dev = claude_sessions.dev_session(ctx.config.data_dir)
+    entry = None
+    if dev and dev["id"] == sid:   # work for Jarvis itself: tracked in the web app like improve_jarvis
+        devwork.answered(ctx.config.data_dir, sid)
+        entry = devwork.add(ctx.config.data_dir, message, via="session", session=sid)
+        message += f"\n\n(Progress tracking for Jarvis's dashboard: {devwork.marker(entry['id'])})"
     error = claude_sessions.send(target, message)
     if error:
+        if entry:
+            devwork._update(ctx.config.data_dir, entry["id"], status="failed", note=f"Couldn't send it: {error}")
         return f"Couldn't send it: {error}"
     rt = ctx.extras.get("runtime")
     if rt is not None:
-        rt.await_reply(claude_sessions.normalize(target))   # its next reply is read out, however quick
+        rt.await_reply(sid)   # its next reply is read out, however quick
     return (f"Sent to {target}. Its reply will be read to the user when it arrives (they can ask "
             "'is it ready?'). Say so in a few words.")
 

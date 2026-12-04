@@ -102,11 +102,41 @@ def find(data_dir: Path, name: str) -> dict | None:
     ("drivers" for "Jarvis"). Most recently active first."""
     import difflib
 
-    key = name.strip().lower().replace(" ", "").replace("-", "").replace("_", "")
+    key = _norm(name)
     sessions = load(data_dir)
-    norm = [(s["project"] or "").lower().replace("-", "").replace("_", "").replace(" ", "") for s in sessions]
-    for s, n in zip(sessions, norm):
-        if key and n and (key in n or n in key):
-            return s
-    close = difflib.get_close_matches(key, norm, n=1, cutoff=0.6)
+    norm = [_norm(s["project"]) for s in sessions]
+    # An exact name wins (a name the user gave first), then a partial one. Jarvis's own job sessions
+    # in the scratch repository ("jarvis-workspace") never stand in for "Jarvis": a partial match on
+    # them used to send Jarvis change requests into whichever research job ran last.
+    for exact in (True, False):
+        for named in (True, False):
+            for s, n in zip(sessions, norm):
+                if not (key and n) or bool(s.get("named")) != named:
+                    continue
+                if exact and n == key:
+                    return s
+                if not exact and (key in n or n in key) and not _is_workspace(n, key):
+                    return s
+    pool = [n for n in norm if not _is_workspace(n, key)]
+    close = difflib.get_close_matches(key, pool, n=1, cutoff=0.6)
     return sessions[norm.index(close[0])] if close else None
+
+
+def _norm(name: str) -> str:
+    return (name or "").strip().lower().replace(" ", "").replace("-", "").replace("_", "")
+
+
+def _is_workspace(n: str, key: str) -> bool:
+    return n.endswith("workspace") and "workspace" not in key
+
+
+def dev_session(data_dir: Path) -> dict | None:
+    """The Jarvis development session: the one the user named "Jarvis", else one whose project is
+    exactly Jarvis. Never a job session in the jarvis-workspace scratch repository."""
+    sessions = load(data_dir)
+    for named in (True, False):
+        for s in sessions:
+            if bool(s.get("named")) == named and _norm(s.get("project")) in {"jarvis", "jarvisdev",
+                                                                            "jarvisdevelopment"}:
+                return s
+    return None

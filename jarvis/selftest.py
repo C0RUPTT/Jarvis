@@ -68,6 +68,25 @@ def main() -> int:
               b"DTEND:20300107T230000Z\r\nRRULE:FREQ=WEEKLY;COUNT=2\r\nSUMMARY:Shift\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
     assert len(calfeeds.occurrences(sample, _dt(2030, 1, 1, tzinfo=_tz.utc))) == 2
     assert calfeeds.normalize_url("webcal://x.test/a.ics") == "https://x.test/a.ics"
+    # every Telegram command is also a tool; Telegram messages can be sent from any channel
+    assert {"run_jarvis_command", "list_jarvis_commands", "send_telegram_message", "jarvis_dev_status"} <= set(tools._TOOLS)
+    assert admin.call_command({"x": lambda arg="": "got " + arg}, "x", "y") == "got y"
+    assert admin.is_busy(SimpleNamespace(brain=None, last_siri=0, announcer=None, recent=[], telegram=None, jobs=None)) == ""
+    # Jarvis development requests: tracked, shown in the HUD, finished by the session's reply
+    from jarvis import claude_sessions, devwork
+
+    claude_sessions.register(tmp, "Jarvis", "session_dev1")
+    claude_sessions.seen(tmp, "jarvis-workspace", "session_ws1", "job reply")
+    assert claude_sessions.dev_session(tmp)["id"] == "session_dev1"
+    assert claude_sessions.find(tmp, "Jarvis")["id"] == "session_dev1", "Jarvis matched a workspace session"
+    req = devwork.add(tmp, "Show Jarvis work in the web app. More detail.", session="session_dev1")
+    assert req["title"] == "Show Jarvis work in the web app" and req["url"].endswith("session_dev1")
+    assert devwork.progress(tmp, req["id"], {"line": "Bash: python -m jarvis.selftest"})
+    assert devwork.view(tmp)[0]["note"] == "Running Jarvis's self-test"
+    done = devwork.session_finished(tmp, "session_dev1", f"Pushed it. dev request #{req['id']} is done.")
+    assert done and devwork.view(tmp)[0]["status"] == "done", devwork.view(tmp)
+    assert devwork.question_in("Built it. Do you want it on the HUD too?").endswith("too?")
+    assert "dev" in hud.snapshot(SimpleNamespace(user_name="sir", data_dir=tmp), None, announcer)
     print("selftest ok")
     return 0
 

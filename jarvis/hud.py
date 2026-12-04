@@ -49,6 +49,9 @@ def snapshot(config, jobs, announcer) -> dict:
     active = [j for j in items if j.status in ("running", "queued")]
     recent = [j for j in items if j.status not in ("running", "queued") and j.finished and now - j.finished < 6 * 3600][:3]
     out["jobs"] = [job_view(j, now) for j in sorted(active, key=lambda j: j.id) + recent]
+    from . import devwork
+
+    out["dev"] = devwork.view(config.data_dir, jobs)
 
     from .tools import timers
 
@@ -104,6 +107,12 @@ def demo() -> dict:
              "steps": [{"text": "Write report", "status": "completed"}], "done": 1, "total": 1, "current": "",
              "activity": [], "cloud": True, "milestone": "", "live": True},
         ],
+        "dev": [{"id": 4, "title": "Order food by voice", "sent": now - 5400, "status": "working",
+                 "note": "Step 3 of 5: Adding the DoorDash cart link", "question": "", "updated": now - 120,
+                 "url": "https://claude.ai/code/session_demo", "via": "session", "job": 0, "steps": []},
+                {"id": 3, "title": "Run Telegram commands by voice", "sent": now - 9000, "status": "waiting",
+                 "note": "Pushed; ready to install.", "question": "Should updates wait until you're home?",
+                 "updated": now - 600, "url": "", "via": "session", "job": 0, "steps": []}],
         "timers": [{"id": 1, "message": "Your tea is ready, sir.", "set_at": now - 120, "ends_at": now + 180},
                    {"id": 2, "message": "Check the oven", "set_at": now - 600, "ends_at": now + 1200}],
         "reminders": [{"text": "Call Mom", "at": now + 3 * 3600}, {"text": "Take the bins out", "event": "arrive_home"}],

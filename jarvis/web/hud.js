@@ -63,6 +63,7 @@ const TEMPLATE = `
     <a class="hud-link" id="hudLinkChip" target="_blank" rel="noopener" hidden></a>
     <div class="hud-comms" id="hudComms"></div>
     <section class="hud-side">
+      <div class="hud-panel" id="hudDevPanel" hidden><h3>Jarvis development</h3><div id="hudDev"></div></div>
       <div class="hud-panel"><h3>Operations</h3><div id="hudJobs"></div></div>
       <div class="hud-panel" id="hudTimersPanel" hidden><h3>Timers</h3><div class="hud-timers" id="hudTimers"></div></div>
       <div class="hud-panel"><h3>Live feed</h3><div class="hud-feed" id="hudFeed"></div></div>
@@ -138,6 +139,18 @@ const CSS = `
 #hudView .hjob.finished { opacity: .55; }
 #hudView .hjob .pill { font: 700 9px ui-monospace, Menlo, monospace; letter-spacing: .15em; padding: 1px 5px; border-radius: 3px; border: 1px solid currentColor; }
 #hudView .empty { color: #5d8ea3; font-size: 13px; }
+#hudView .hdev { padding: 8px 0; border-top: 1px solid rgba(76,201,240,.1); }
+#hudView .hdev:first-child { border-top: none; padding-top: 0; }
+#hudView .hdev .t { display: flex; gap: 8px; align-items: baseline; }
+#hudView .hdev .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#hudView .hdev .pill { font: 700 9px ui-monospace, Menlo, monospace; letter-spacing: .15em; padding: 1px 5px; border-radius: 3px;
+  border: 1px solid currentColor; white-space: nowrap; }
+#hudView .hdev .meta { font: 11px ui-monospace, Menlo, monospace; color: #5d8ea3; margin-top: 2px; }
+#hudView .hdev .note { font-size: 12.5px; color: #9fc7d6; margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical; overflow: hidden; }
+#hudView .hdev .q { font-size: 12.5px; color: #ffe3a3; margin-top: 4px; border-left: 2px solid #ffd166; padding-left: 7px; }
+#hudView .hdev a { color: #7fe3ff; font: 600 11px ui-monospace, Menlo, monospace; text-decoration: none; letter-spacing: .08em; }
+#hudView .hdev.finished { opacity: .6; }
 #hudView .hud-feed { font: 11.5px/1.55 ui-monospace, Menlo, monospace; color: #8fd8ee; max-height: 220px; overflow: hidden;
   display: flex; flex-direction: column; justify-content: flex-end; }
 #hudView .hud-feed div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -242,6 +255,7 @@ function render() {
     prevStatus.set(j.id, j.status);
   }
   renderJobs(d.jobs);
+  renderDev(d.dev || []);
   renderFeed(d.jobs);
   renderAgenda(d);
   scene3d?.setJobs(d.jobs.filter(j => j.status === "running" || j.status === "queued").slice(0, 4).map(j => ({ ...j, color: colorFor(j) })));
@@ -271,6 +285,23 @@ function renderJobs(jobs) {
       <div class="t"><span class="id" style="color:${c}">#${j.id}</span><span class="name">${esc(j.title)}</span>
         ${live ? `<span class="time" data-run="${j.status === "running" ? j.seconds : ""}">${time}</span>` : `<span class="pill" style="color:${j.status === "done" ? GOLD : COLORS[1]}">${j.status.toUpperCase()}</span>`}</div>
       ${segs}<div class="sub">${sub}</div>${hint ? `<div class="hint">${hint}</div>` : ""}${list}</div>`;
+  }).join("");
+}
+
+// Work sent to Jarvis development: what was asked, when, where it's at, and any question for you.
+const DEV_LABEL = { queued: ["QUEUED", "#7fa9bb"], working: ["WORKING", "#4cc9f0"], waiting: ["NEEDS YOU", "#ffd166"],
+  done: ["DONE", "#80ed99"], failed: ["FAILED", "#f72585"] };
+function renderDev(items) {
+  els.devPanel.hidden = !items.length;
+  els.dev.innerHTML = items.map(i => {
+    const [label, c] = DEV_LABEL[i.status] || [String(i.status).toUpperCase(), "#7fa9bb"];
+    const open = ["queued", "working", "waiting"].includes(i.status);
+    return `<div class="hdev ${open ? "" : "finished"}">
+      <div class="t"><span class="name">${esc(i.title)}</span><span class="pill" style="color:${c}">${label}</span></div>
+      <div class="meta">sent ${clock(i.sent)}${i.updated ? ` · updated ${ago(i.updated)}` : ""}${i.via === "job" && i.job ? ` · job #${i.job}` : ""}</div>
+      ${i.note ? `<div class="note">${esc(i.note)}</div>` : ""}
+      ${i.question ? `<div class="q">${esc(i.question)}</div>` : ""}
+      ${i.url ? `<a href="${esc(i.url)}" target="_blank" rel="noopener">WATCH SESSION ↗</a>` : ""}</div>`;
   }).join("");
 }
 
@@ -637,7 +668,7 @@ export async function start(container, opts = {}) {
     root = container;
     const style = document.createElement("style"); style.textContent = CSS; document.head.appendChild(style);
     root.innerHTML = TEMPLATE;
-    els = { link: $("#hudLink"), clock: $("#hudClock"), mode: $("#hudMode"), gauges: $("#hudGauges"), jobs: $("#hudJobs"),
+    els = { dev: $("#hudDev"), devPanel: $("#hudDevPanel"), link: $("#hudLink"), clock: $("#hudClock"), mode: $("#hudMode"), gauges: $("#hudGauges"), jobs: $("#hudJobs"),
       feed: $("#hudFeed"), timers: $("#hudTimers"), timersPanel: $("#hudTimersPanel"), agenda: $("#hudAgenda"),
       agendaPanel: $("#hudAgendaPanel"), status: $("#hudStatus"), banner: $("#hudBanner"), stage: $("#hudStage"),
       comms: $("#hudComms"), linkChip: $("#hudLinkChip") };

@@ -789,6 +789,7 @@ def create_app(config: Config, speak_on_laptop: bool = False):
             "held": list(announcer._held),
             "claude_watch": rt.claude_watch,
             "jobs": [_job_view(j) for j in jobs],
+            "dev": __import__("jarvis.devwork", fromlist=["x"]).view(config.data_dir, rt.jobs),
             "memory": load_facts(config.data_dir),
             "stats": metrics.report(config.data_dir),
         }

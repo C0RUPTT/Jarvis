@@ -7,7 +7,7 @@ import time
 from . import tool
 
 NOT_SET_UP = ("Obsidian isn't connected to Jarvis yet. Tell the user it needs a one-time setup on the "
-              "server: send /obsidian in Telegram for the steps. Don't open an obsidian:// link instead.")
+              "server: offer to send the steps to their Telegram (run_jarvis_command obsidian, to_telegram). Don't open an obsidian:// link instead.")
 
 
 def _pick(name: str):

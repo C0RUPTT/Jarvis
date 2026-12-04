@@ -70,7 +70,7 @@ def missing_help(siri_recent: bool) -> str:
                 "Ask Next Time or Allow (or Settings > Privacy & Security > Location Services > Safari Websites).")
     if siri_recent:
         return ("Siri's Shortcut doesn't send the location yet: it needs the one-time location step. "
-                "Send /locationsetup in Telegram for the steps.")
+                "Jarvis can send the steps to Telegram (run_jarvis_command locationsetup).")
     return ("The phone didn't send its location. In the web app: allow location when asked. With Siri: "
             "send /locationsetup in Telegram for the one-time Shortcut step. Or share it in Telegram "
             "(paperclip > Location).")

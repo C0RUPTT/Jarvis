@@ -34,9 +34,30 @@ def start_job(ctx, task: str, follow_up_of: int | None = None, quiet: bool = Fal
     return f"Job #{job.id} started" + (f" ({ahead} job(s) ahead of it in the queue)." if ahead else ".")
 
 
-@tool("job_status", "List recent background jobs and how they're going, with results of finished ones.")
+@tool("job_status", "List recent background jobs and how they're going, with results of finished ones, "
+                    "plus work sent to Jarvis development (improve_jarvis requests and messages to the "
+                    "Jarvis session) with its status, latest progress and any question it's waiting on.")
 def job_status(ctx):
-    return _runner(ctx).summary()
+    from .. import devwork
+
+    jobs = ctx.extras.get("jobs")
+    parts = [jobs.summary() if jobs is not None else "Background jobs aren't available in this mode.",
+             devwork.describe(ctx.config.data_dir, jobs)]
+    return "\n\n".join(parts)
+
+
+@tool(
+    "jarvis_dev_status",
+    "Where work on Jarvis itself is at: every improve_jarvis request and message sent to the Jarvis "
+    "development session, with when it was sent, its status (queued, working, waiting for the user, "
+    "done, failed), the latest progress in plain words, any question it's waiting on, and a link to "
+    "watch it. Use for 'where's that at?', 'is the food ordering thing done?'. Answer from this; "
+    "never say you can't see its progress.",
+)
+def jarvis_dev_status(ctx):
+    from .. import devwork
+
+    return devwork.describe(ctx.config.data_dir, ctx.extras.get("jobs"))
 
 
 @tool(

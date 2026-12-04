@@ -110,12 +110,184 @@ FAILED_FILE = Path.home() / ".jarvis" / "failed-update"
 UPDATE_NOTE = Path.home() / ".jarvis" / "just-updated"   # written before restarting; read after
 
 
-def report_update(announce) -> None:
-    """After restarting from an update: tell the user what's new (once)."""
-    if UPDATE_NOTE.exists():
-        changes = UPDATE_NOTE.read_text().strip()
+PENDING_FILE = Path.home() / ".jarvis" / "update-verify.json"   # an update waiting to prove it starts
+ROLLBACK_NOTE = Path.home() / ".jarvis" / "rolled-back"
+HEALTHY_AFTER = 90     # seconds a new version must stay up before the update counts as done
+MAX_BOOTS = 3          # starts of a new version that never got healthy before rolling back
+
+
+def boot_check() -> None:
+    """Very early at every start. If the last update keeps failing to come up (systemd restarting it
+    again and again before it was confirmed healthy), go back to the previous version."""
+    import json
+
+    try:
+        pending = json.loads(PENDING_FILE.read_text())
+    except (OSError, ValueError):
+        return
+    pending["boots"] = int(pending.get("boots", 0)) + 1
+    head = _head()
+    if head != pending.get("after"):          # someone moved the code by hand: nothing to verify
+        PENDING_FILE.unlink(missing_ok=True)
+        return
+    if pending["boots"] <= MAX_BOOTS:
+        try:
+            PENDING_FILE.write_text(json.dumps(pending))
+        except OSError:
+            pass
+        return
+    # The new version can't stay up: roll back and restart into the old one.
+    _run(["git", "reset", "--hard", pending["before"]], timeout=30)
+    try:
+        FAILED_FILE.parent.mkdir(parents=True, exist_ok=True)
+        FAILED_FILE.write_text(pending["after"])
+        ROLLBACK_NOTE.write_text("The latest update didn't start up properly, so I went back to the previous "
+                                 "version. Nothing for you to do; the fix will need another look.")
+    except OSError:
+        pass
+    PENDING_FILE.unlink(missing_ok=True)
+    UPDATE_NOTE.unlink(missing_ok=True)
+    print("[update] the new version failed to start; rolled back")
+    os._exit(0)
+
+
+def report_update(announce, after_healthy=None) -> None:
+    """After restarting from an update: once this version has stayed up for a bit (verified), tell
+    the user it's done and what's new, then run any follow-up steps the update asked for."""
+    if ROLLBACK_NOTE.exists():
+        note = ROLLBACK_NOTE.read_text().strip()
+        ROLLBACK_NOTE.unlink(missing_ok=True)
+        announce(note)
+    if not UPDATE_NOTE.exists() and not PENDING_FILE.exists():
+        return
+
+    def confirm():
+        if PENDING_FILE.exists():
+            PENDING_FILE.unlink(missing_ok=True)   # stayed up: the update is verified
+        changes = UPDATE_NOTE.read_text().strip() if UPDATE_NOTE.exists() else ""
         UPDATE_NOTE.unlink(missing_ok=True)
-        announce("I'm back and updated, sir." + (f" What's new:\n{changes[:1500]}" if changes else ""))
+        announce("I've installed the latest changes and I'm back up and running, sir."
+                 + (f" What's new:\n{changes[:1500]}" if changes else ""))
+        if after_healthy:
+            try:
+                after_healthy()
+            except Exception as e:  # noqa: BLE001
+                print(f"[update] follow-up steps failed: {e}")
+
+    threading.Timer(HEALTHY_AFTER if PENDING_FILE.exists() else 0, confirm).start()
+
+
+AFTER_UPDATE_FILE = ROOT / "after_update.json"
+
+
+def run_followups(data_dir: Path, commands: dict, send) -> list[str]:
+    """Follow-up steps an update asks for, run once each, automatically: after_update.json in the
+    repo holds [{"id": "widgets-1", "command": "widgets", "arg": "", "note": "..."}]. A command's
+    output goes to Telegram (it was meant for there). Returns the ids it ran."""
+    import json
+
+    try:
+        steps = json.loads(AFTER_UPDATE_FILE.read_text())
+    except (OSError, ValueError):
+        return []
+    done_file = Path(data_dir) / "after-update-done.json"
+    try:
+        done = set(json.loads(done_file.read_text()))
+    except (OSError, ValueError):
+        done = set()
+    ran = []
+    for step in steps if isinstance(steps, list) else []:
+        sid, name = str(step.get("id") or ""), str(step.get("command") or "").lstrip("/").lower()
+        if not sid or sid in done or name not in commands:
+            continue
+        done.add(sid)
+        try:
+            done_file.write_text(json.dumps(sorted(done)))
+        except OSError:
+            pass
+        out = call_command(commands, name, str(step.get("arg") or ""))
+        note = str(step.get("note") or "").strip()
+        if out or note:
+            send((note + "\n\n" if note else "") + (out or ""))
+        ran.append(sid)
+    return ran
+
+
+def call_command(commands: dict, name: str, arg: str = "") -> str:
+    """Run one Telegram /command's code and return its text (as Telegram would show it)."""
+    func = commands[name]
+    try:
+        out = func(arg) if arg else func()
+    except TypeError:
+        out = func()
+    return "" if out is None else str(out)
+
+
+def is_busy(rt) -> str:
+    """Why a restart now would cut something off ('' = safe to restart)."""
+    lock = getattr(getattr(rt, "brain", None), "lock", None)
+    if lock is not None and lock.locked():
+        return "answering you right now"
+    now = time.time()
+    if now - getattr(rt, "last_siri", 0) < 60:
+        return "in a Siri conversation"
+    if now < getattr(getattr(rt, "announcer", None), "web_talking_until", 0):
+        return "in a web app conversation"
+    recent = getattr(rt, "recent", None) or []
+    if recent and now - recent[-1].get("time", 0) < 45:
+        return "mid-conversation"
+    queue = getattr(getattr(rt, "telegram", None), "_chat_queue", None)
+    if queue is not None and queue.qsize():
+        return "a Telegram message is waiting for an answer"
+    # A job running on this server would be restarted from scratch by an update, so wait for it,
+    # but not forever (a long research job kept every fix from installing for 8 hours). Cloud
+    # jobs don't count: they keep running elsewhere and are watched again after the restart.
+    jobs = rt.jobs.jobs.values() if getattr(rt, "jobs", None) is not None else []
+    local = [j for j in jobs if j.status == "running" and not j.cloud_url]
+    if any(now - (j.started or now) < 2 * 3600 for j in local):
+        return "a background job is running on this server"
+    return ""
+
+
+_applying = threading.Lock()
+
+
+def apply_when_ready(rt, why: str = "", wait_for_push_minutes: int = 20, restart_only: bool = False) -> bool:
+    """Install new code (or just restart) by itself as soon as it's safe: waits for the push to
+    arrive (up to wait_for_push_minutes), then for a moment when no conversation or job would be
+    cut off, then updates with the usual checks and rollback. Returns False if one is already
+    under way. The restarted Jarvis confirms it came back up and tells the user (report_update)."""
+    if not _applying.acquire(blocking=False):
+        return False
+
+    def run():
+        try:
+            deadline = time.time() + wait_for_push_minutes * 60
+            while not restart_only and not update_available():
+                if time.time() > deadline:
+                    print(f"[update] nothing new arrived after {why or 'the request'}; the regular check will pick it up")
+                    return
+                time.sleep(45)
+            give_up = time.time() + 3 * 3600
+            while is_busy(rt) and time.time() < give_up:
+                time.sleep(15)
+            time.sleep(3)   # let a just-sent reply leave first
+            if restart_only:
+                _restart_soon(1)
+                return
+            result = update()
+            if result.startswith("Updated"):
+                UPDATE_NOTE.parent.mkdir(parents=True, exist_ok=True)
+                UPDATE_NOTE.write_text(result.split("What's new:", 1)[-1].strip())
+            elif "rolled back" in result or result.startswith("Update failed"):
+                rt.announcer.announce(result, reply=True)
+        except Exception as e:  # noqa: BLE001 - never let the updater take Jarvis down
+            print(f"[update] {e}")
+        finally:
+            _applying.release()
+
+    threading.Thread(target=run, daemon=True, name="jarvis-apply-update").start()
+    return True
 
 
 def _upstream() -> str:
@@ -182,6 +354,13 @@ def update() -> str:
             pass
         _run(["git", "reset", "--hard", before], timeout=30)
         return f"The update failed its checks, so I rolled back to the previous version.\n{pip_out[-600:]}"
+    try:   # the restarted version must prove it stays up, or it's rolled back (boot_check)
+        import json
+
+        PENDING_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PENDING_FILE.write_text(json.dumps({"before": before, "after": _head(), "boots": 0, "at": time.time()}))
+    except OSError:
+        pass
     _restart_soon()
     return f"Updated. Restarting now; back in about 10 seconds.\nWhat's new:\n{changes[:1500]}"
 
@@ -189,22 +368,9 @@ def update() -> str:
 def auto_update_loop(rt, every_minutes: int = 15) -> None:
     """Check for new code regularly and install it when Jarvis is idle."""
     def busy() -> bool:
-        lock = getattr(rt.brain, "lock", None)
-        if lock is not None and lock.locked():
-            return True
-        # Only avoid restarting mid-request (about 20 seconds offline): a Siri turn in the last
-        # minute, or the web app mid-conversation. Otherwise updates install right away.
-        now = time.time()
-        if now - getattr(rt, "last_siri", 0) < 60:
-            return True
-        if now < getattr(rt.announcer, "web_talking_until", 0):
-            return True
-        # A job running on this server would be restarted from scratch by an update, so wait for it,
-        # but not forever (a long research job kept every fix from installing for 8 hours). Cloud
-        # jobs don't count: they keep running elsewhere and are watched again after the restart.
-        jobs = rt.jobs.jobs.values() if rt.jobs is not None else []
-        local = [j for j in jobs if j.status == "running" and not j.cloud_url]
-        return any(now - (j.started or now) < 2 * 3600 for j in local)
+        # Only avoid restarting mid-request (about 20 seconds offline). Otherwise updates install
+        # right away. (apply_when_ready does the same immediately after Jarvis work finishes.)
+        return bool(is_busy(rt)) or _applying.locked()
 
     def loop():
         time.sleep(120)   # let startup finish
