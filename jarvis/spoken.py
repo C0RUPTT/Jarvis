@@ -36,6 +36,67 @@ def plain(text: str) -> str:
     return " ".join(text.split())
 
 
+def _norm(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", (text or "").lower()).split())
+
+
+def sentences(text: str) -> list[str]:
+    return [x.strip() for x in re.split(r"(?<=[.!?])\s+", text or "") if x.strip()]
+
+
+def same_sentence(a: str, b: str, ratio: float = 0.75) -> bool:
+    """True if two sentences say the same thing (punctuation, case and small rewording ignored)."""
+    import difflib
+
+    a, b = _norm(a), _norm(b)
+    if not a or not b:
+        return a == b
+    if a == b or (len(a.split()) >= 3 and a in b) or (len(b.split()) >= 3 and b in a):
+        return True
+    return difflib.SequenceMatcher(None, a, b).ratio() > ratio
+
+
+def unspoken(streamed: list[str], final: str) -> list[str]:
+    """The sentences of the final answer still to be said, given the sentences already spoken while
+    Claude was writing (streamed). Each sentence is said exactly once: the already-spoken start is
+    skipped, and so is any sentence Claude repeats later (e.g. "Let me check." said before a tool
+    call and restated in the final answer, or a stream retried from the start)."""
+    todo = sentences(final)
+    if not streamed:
+        return todo
+    said = _norm(" ".join(streamed))
+    if _norm(final).startswith(said):   # the usual case: the final answer continues what was said
+        done_chars, rest = 0, []
+        for s in todo:
+            if done_chars < len(said):
+                done_chars += len(_norm(s)) + 1
+                continue
+            rest.append(s)
+        todo = rest
+    heard = list(streamed)
+    out = []
+    for s in todo:   # compared sentence by sentence, never as merged chunks
+        if any(same_sentence(s, h) for h in heard):
+            continue
+        out.append(s)
+        heard.append(s)
+    return out
+
+
+def group_for_speech(parts: list[str], limit: int = 220, most: int = 12) -> list[str]:
+    """Sentences into speech chunks: the first alone (so its audio is ready at once), then short
+    ones joined."""
+    if not parts:
+        return []
+    out = [parts[0]]
+    for s in parts[1:]:
+        if len(out) > 1 and len(out[-1]) + len(s) < limit:
+            out[-1] += " " + s
+        else:
+            out.append(s)
+    return out[:most]
+
+
 def _first_sentences(text: str, limit: int = 260) -> str:
     sentences = re.split(r"(?<=[.!?])\s+", plain(text))
     out = ""

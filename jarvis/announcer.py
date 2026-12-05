@@ -38,26 +38,28 @@ class Announcer:
     # -- what tools and jobs call ------------------------------------------------
 
     def announce(self, text: str, urgent: bool = False, quiet: bool = False, reply: bool = False,
-                 full: str | None = None) -> None:
+                 full: str | None = None, talk: str = "") -> None:
         """Say something unprompted, e.g. a timer going off or a job finishing.
         reply=True: the answer to something the user just asked, so it's never held (only made
         silent at night or in quiet/hold mode).
         full: the complete text when `text` is a short spoken version: it follows as a second,
-        silent message, so nothing is ever cut off."""
+        silent message, so nothing is ever cut off.
+        talk: the web-app request this answers, so the app never says it twice (see server.py)."""
         if full:
-            self._announce(text, urgent, quiet, reply)
+            self._announce(text, urgent, quiet, reply, talk)
             self.push_full(full)
             return
-        self._announce(text, urgent, quiet, reply)
+        self._announce(text, urgent, quiet, reply, talk)
 
     def push_full(self, full: str) -> None:
         """The complete text, silently (it's for reading, not for interrupting)."""
         self.push("Full version:\n\n" + full, silent=True)
 
-    def _announce(self, text: str, urgent: bool = False, quiet: bool = False, reply: bool = False) -> None:
+    def _announce(self, text: str, urgent: bool = False, quiet: bool = False, reply: bool = False,
+                  talk: str = "") -> None:
         if reply and not urgent:
             silent = quiet or self.night or self.mode != "normal"
-            self._add({"type": "say", "text": text, "silent": silent})
+            self._add({"type": "say", "text": text, "silent": silent, **({"talk": talk} if talk else {})})
             self.push(text, silent=silent)
             return
         if (self.mode == "hold" or self.night) and not urgent:

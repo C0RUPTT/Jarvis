@@ -87,6 +87,10 @@ def main() -> int:
     assert done and devwork.view(tmp)[0]["status"] == "done", devwork.view(tmp)
     assert devwork.question_in("Built it. Do you want it on the HUD too?").endswith("too?")
     assert "dev" in hud.snapshot(SimpleNamespace(user_name="sir", data_dir=tmp), None, announcer)
+    # web app speech: a sentence said before a tool call is never said again in the final answer
+    from jarvis import spoken
+
+    assert spoken.unspoken(["Let me check."], "Right. Let me check. It's nine.") == ["Right.", "It's nine."]
     print("selftest ok")
     return 0
 

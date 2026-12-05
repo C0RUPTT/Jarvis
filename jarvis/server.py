@@ -266,10 +266,13 @@ def create_app(config: Config, speak_on_laptop: bool = False):
                             headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/recent")
-    def recent(x_jarvis_token: str | None = Header(None)):
-        """The last few exchanges from any channel (Siri, Telegram), so the app continues the chat."""
+    def recent(x_jarvis_token: str | None = Header(None), other: int = Query(0)):
+        """The last few exchanges from any channel (Siri, Telegram), so the app continues the chat.
+        other=1: not the web app's own turns (it already shows those; showing them again as
+        "with Siri" doubled them on screen)."""
         check(x_jarvis_token)
-        return {"turns": [t for t in rt.recent if time.time() - t["time"] < 1800]}
+        return {"turns": [t for t in rt.recent if time.time() - t["time"] < 1800
+                          and not (other and t.get("channel") == "web")]}
 
     @app.get("/api/status")
     def status(x_jarvis_token: str | None = Header(None)):
@@ -329,11 +332,7 @@ def create_app(config: Config, speak_on_laptop: bool = False):
                 # Never the same sentence twice: when the connection to Claude drops mid-answer the
                 # question is retried and streams again from the start (and Claude sometimes
                 # repeats a line itself).
-                import difflib
-
-                key = " ".join(re.sub(r"[^a-z0-9 ]", " ", sentence.lower()).split())
-                if any(difflib.SequenceMatcher(None, key, " ".join(re.sub(r"[^a-z0-9 ]", " ", x.lower()).split())).ratio() > 0.85
-                       for x in streamed):
+                if any(spoken.same_sentence(sentence, x, 0.85) for x in streamed):
                     return
                 streamed.append(sentence)
                 _add_speech(job, sentence)
@@ -348,6 +347,8 @@ def create_app(config: Config, speak_on_laptop: bool = False):
             question = heard + (media.note_for(attached) if attached else "")
             try:
                 reply = rt.ask(question, on_sentence=early if job is not None else None)
+                if rt.recent and rt.recent[-1].get("jarvis") == reply:
+                    rt.recent[-1]["channel"] = "web"   # the app shows it itself (see /api/recent)
             except Exception as e:  # noqa: BLE001 - say what happened instead of going silent
                 print(f"[web] answering failed: {e}")
                 reply = "Sorry, sir, something went wrong while answering that. Please try again."
@@ -366,28 +367,17 @@ def create_app(config: Config, speak_on_laptop: bool = False):
             spoken_reply, parts = reply, [clean_for_speech(reply)[:400]]
         if job is not None:
             try:
-                # Add whatever wasn't already spoken early. If what was streamed isn't the start of the
-                # final answer (e.g. "Let me check" before a search), the whole answer follows it.
-                norm = lambda x: " ".join(re.sub(r"[^a-z0-9 ]", " ", x.lower()).split())   # noqa: E731
-                said, final = norm(" ".join(streamed)), norm(clean_for_speech(spoken_reply))
-                if streamed and final.startswith(said):
-                    rest, done_chars = [], 0
-                    for sentence in re.split(r"(?<=[.!?])\s+", clean_for_speech(spoken_reply)):
-                        if done_chars < len(said):
-                            done_chars += len(norm(sentence)) + 1
-                            continue
-                        rest.append(sentence)
-                    parts = [p for p in rest if p.strip()]
-                elif streamed and len(reply) > len(spoken_reply):
-                    parts = [spoken.FULL_ON_PHONE]   # long: the start was spoken, the whole text is on the phone
+                # Add whatever wasn't already spoken early, each sentence exactly once: the final
+                # answer usually continues what was streamed, but it can also restate what was said
+                # before a tool call ("Let me check." ... "Let me check. It's 12 degrees."). Checked
+                # sentence by sentence (chunks of several sentences hid repeats before).
                 if streamed:
-                    # Never say a sentence twice: Claude's final answer often restates what it said
-                    # before using a tool ("Yes, I can get your location. Let me test it now.").
-                    import difflib
-
-                    heard_before = [norm(x) for x in streamed]
-                    parts = [p for p in parts if not any(
-                        difflib.SequenceMatcher(None, norm(p), h).ratio() > 0.75 for h in heard_before)]
+                    final = clean_for_speech(spoken_reply)
+                    continues = spoken._norm(final).startswith(spoken._norm(" ".join(streamed)))
+                    if not continues and len(reply) > len(spoken_reply):
+                        parts = [spoken.FULL_ON_PHONE]   # long: the start was spoken, the whole text is on the phone
+                    else:
+                        parts = spoken.group_for_speech(spoken.unspoken(streamed, final))
                 for part in parts:
                     _add_speech(job, part)
             except Exception as e:  # noqa: BLE001
@@ -409,16 +399,7 @@ def create_app(config: Config, speak_on_laptop: bool = False):
         return len(said.split()) >= 3 and said in last
 
     def _speech_parts(text: str) -> list[str]:
-        sentences = [x.strip() for x in re.split(r"(?<=[.!?])\s+", text) if x.strip()]
-        if not sentences:
-            return []
-        parts = [sentences[0]]
-        for sentence in sentences[1:]:
-            if len(parts) > 1 and len(parts[-1]) + len(sentence) < 220:
-                parts[-1] += " " + sentence
-            else:
-                parts.append(sentence)
-        return parts[:12]
+        return spoken.group_for_speech(spoken.sentences(text))
 
     # A speech job grows sentence by sentence (each sentence's audio is made as soon as it arrives)
     # and is marked done at the end; the phone plays part 0, 1, 2... until the server says "that's all".
@@ -478,6 +459,7 @@ def create_app(config: Config, speak_on_laptop: bool = False):
             if part >= len(job["parts"]):
                 return JSONResponse(status_code=410, content={"detail": "end"})
             text = job["parts"][part]
+            job["played"] = True   # the app is saying this answer: it mustn't be announced again
         job["ready"][part].wait(timeout=20)
         audio = job["audio"][part]
         if not audio:
@@ -500,8 +482,17 @@ def create_app(config: Config, speak_on_laptop: bool = False):
                 if not item or item["fetched"] or item.get("superseded"):
                     return   # collected, or replaced by a newer message: nothing to forward
                 item["fetched"] = True
+                # Already spoken by the app (it went on talking with the screen locked or another app
+                # open, so the text wasn't collected): saying it again on return is the "doubled
+                # answer". Only the text goes to Telegram, silently.
+                played = bool(speech_jobs.get(item.get("speech_id") or "", {}).get("played"))
+                item["forwarded"] = not played
             if result.get("reply"):
-                announcer.announce(f"You asked: \"{result.get('heard', '')[:80]}\"\n{result['reply']}", reply=True)
+                text = f"You asked: \"{result.get('heard', '')[:80]}\"\n{result['reply']}"
+                if played:
+                    announcer.push(text, silent=True)
+                else:
+                    announcer.announce(text, reply=True, talk=talk_id)
         with talks_lock:
             handed_off = bool(talks.get(talk_id, {}).get("handed_off"))
         threading.Timer(1 if handed_off else 45, unclaimed).start()   # handed off: the app is waiting to be told
@@ -573,7 +564,9 @@ def create_app(config: Config, speak_on_laptop: bool = False):
             if item["status"] != "done":
                 return {"status": "working", "speech_id": item.get("speech_id", "")}
             item["fetched"] = True
-            return {"status": "done", **item["result"]}
+            # forwarded: it was already announced (the app picks that up as an event): the app
+            # shows the question but doesn't say the answer a second time.
+            return {"status": "done", **item["result"], "forwarded": bool(item.get("forwarded"))}
 
     @app.post("/api/ask")
     def ask(

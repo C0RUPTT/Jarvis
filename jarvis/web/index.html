@@ -631,7 +631,7 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
         body: JSON.stringify({ text }) });
       savePending(id);
       let early = null;
-      const data = await collect(id, (sid) => { setState("speaking"); early = speak({ speech_id: sid }); });
+      const data = await collect(id, (sid) => { claimTalk(id); setState("speaking"); early = speak({ speech_id: sid }); });
       if (data && data.slow) {   // the answer comes later: spoken when it's ready, and sent to the phone
         const line = "This one's taking a while, sir. I'll tell you when it's ready.";
         let voice = {};
@@ -642,7 +642,7 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
       }
       if (!data || !data.heard) { if (early) await early; return listen(); }
       add("you", data.heard);
-      await reply(data, early);
+      if (answerOnce(id, data, early)) await reply(data, early); else if (early) await early;
       if (data.standby || isStandby(data.heard)) return goStandby();
     } catch (e) { add("sys", "⚠ " + e.message); }
     if (announcements.length) { setState("idle"); return drainAnnouncements(); }   // it resumes listening
@@ -767,6 +767,24 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
   function savePending(id) { try { id ? localStorage.setItem("jarvis-pending", id) : localStorage.removeItem("jarvis-pending"); } catch {} }
   // onSpeech(speechId): called once, as soon as the first sentence of the answer exists, so Jarvis
   // starts talking while Claude is still writing the rest.
+  // Each answer is said (and shown) exactly once. The same answer can reach the app twice: by
+  // collecting it here, and as an announcement ("say" event) when the server thought the app had
+  // gone (screen locked or another app open while Jarvis was still talking). Whichever comes first
+  // claims it; the other is skipped. Kept across reloads (iPhone often reloads the app on return).
+  let claimedTalks = [];
+  try { claimedTalks = JSON.parse(safeGet("jarvis-talks") || "[]"); } catch {}
+  function claimTalk(id) {
+    if (!id || claimedTalks.includes(id)) return false;
+    claimedTalks = [...claimedTalks, id].slice(-30); safeSet("jarvis-talks", JSON.stringify(claimedTalks));
+    return true;
+  }
+  // True if this collected answer still needs saying: not already announced by the server
+  // (forwarded) and not already said here. Speech that started early has claimed it already.
+  function answerOnce(id, data, early) {
+    const first = claimTalk(id);
+    if (data.forwarded) { diag("answer-already-announced", { id }); return false; }
+    return first || !!early;
+  }
   async function collect(id, onSpeech) {
     const began = Date.now();
     for (let i = 0; i < 400; i++) {                     // up to ~7 minutes
@@ -798,7 +816,7 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
       const { id } = await api("/api/talk?wait=false", { method: "POST", body: form });
       savePending(id);
       let early = null;
-      const data = await collect(id, (sid) => { setState("speaking"); early = speak({ speech_id: sid }); });
+      const data = await collect(id, (sid) => { claimTalk(id); setState("speaking"); early = speak({ speech_id: sid }); });
       if (data && data.slow) {   // the answer comes later: spoken when it's ready, and sent to the phone
         const line = "This one's taking a while, sir. I'll tell you when it's ready.";
         let voice = {};
@@ -809,7 +827,7 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
       }
       if (!data || !data.heard) { if (early) await early; return listen(); }
       add("you", data.heard);
-      await reply(data, early);
+      if (answerOnce(id, data, early)) await reply(data, early); else if (early) await early;
       if (data.standby || isStandby(data.heard)) return goStandby();
     } catch (e) { add("sys", "⚠ " + e.message); }
     if (announcements.length) { setState("idle"); return drainAnnouncements(); }   // it resumes listening
@@ -820,7 +838,7 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
   (async () => {
     if (!token || log.children.length) return;
     try {
-      const { turns } = await api("/api/recent");
+      const { turns } = await api("/api/recent?other=1");   // not the app's own turns: shown below
       if (!turns || !turns.length) return;
       add("sys", "Earlier, with Siri:");
       for (const t of turns.slice(-4)) { add("you", t.you); add("jarvis", t.jarvis); }
@@ -831,7 +849,7 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
   document.addEventListener("visibilitychange", async () => {
     if (document.visibilityState !== "visible" || !token) return;
     try {
-      const { turns } = await api("/api/recent");
+      const { turns } = await api("/api/recent?other=1");   // the app shows its own turns itself
       const fresh = (turns || []).filter(t => t.time > shownUpTo);
       if (fresh.length) {
         add("sys", "Meanwhile, with Siri:");
@@ -865,7 +883,8 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
     let id = null; try { id = localStorage.getItem("jarvis-pending"); } catch {}
     if (!id || !token) return;
     const data = await collect(id);
-    if (data && data.heard) { add("you", data.heard); if (data.reply) add("jarvis", data.reply); }
+    if (!data || !data.heard || data.forwarded || !claimTalk(id)) return;   // announced instead: shown by that
+    add("you", data.heard); if (data.reply) add("jarvis", data.reply);
   })();
 
   let voiceEndedAt = 0;   // for measuring the gap between Jarvis finishing and the app hearing you
@@ -1145,6 +1164,7 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
         if (handledEvents.has(ev.id)) continue;
         handledEvents.add(ev.id); safeSet("jarvis-events", JSON.stringify([...handledEvents].slice(-50)));
         if (ev.type === "say") {
+          if (ev.talk && !claimTalk(ev.talk)) { diag("announcement-already-said", { id: ev.talk }); continue; }
           add("jarvis", ev.text);
           announcements.push(ev.text);
         } else if (ev.type === "location_request") {   // Jarvis needs it for a route question (only then)
