@@ -1,0 +1,224 @@
+<title>Jarvis Orbit Options</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday: a side-by-side choice for the user, in Jarvis's own HUD look
+   IDEA a bench of four live HUD cores, like monitors on a test rack
+   PICTURE the four animated globes themselves, same sample jobs in each
+   COLOUR deep navy ground, HUD cyan, job pink/green, gold for the pick
+   TYPE Rajdhani (HUD lettering) + Inter
+   LAYOUT title and controls on one row; 2x2 grid on laptop, one column on a phone */
+:root{color-scheme:dark;--bg:#050b14;--panel:#0a1626;--edge:#16324a;--ink:#e6f6ff;--dim:#8fb3c9;--cyan:#4cc9f0;--gold:#ffd166}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1240px;margin:0 auto;padding-block:clamp(20px,3vw,40px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+h1{font:700 clamp(32px,5vw,46px)/1.05 Rajdhani,Inter,sans-serif;letter-spacing:-.01em;margin:0 0 8px}
+.lead{color:var(--dim);max-width:70ch;margin:0 0 18px}
+.lead b{color:var(--ink);font-weight:600}
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-bottom:18px}
+.seg{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.seg span{color:var(--dim);font-size:14px;margin-right:2px}
+button{font:600 14px Inter,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--edge);border-radius:8px;min-height:40px;padding:0 14px;cursor:pointer}
+button:hover{border-color:var(--cyan)}
+button[aria-pressed=true]{background:#0f3550;border-color:var(--cyan);color:#fff}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.tile{background:var(--panel);border:1px solid var(--edge);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.tile.now{border-style:dashed}
+.view{position:relative;aspect-ratio:4/3;background:radial-gradient(circle at 50% 48%,#0b2238 0,#050b14 70%)}
+.view canvas{position:absolute;inset:0;width:100%;height:100%}
+.cap{padding:12px 16px 16px}
+.cap h2{font:700 22px/1.1 Rajdhani,Inter,sans-serif;margin:0 0 4px;display:flex;gap:10px;align-items:baseline}
+.cap h2 i{font:600 13px Inter,sans-serif;font-style:normal;color:var(--gold)}
+.tile.now h2 i{color:var(--dim)}
+.cap p{margin:0;color:var(--dim);font-size:15px}
+.foot{color:var(--dim);font-size:14px;margin-top:18px}
+.err{color:var(--gold)}
+@media(max-width:700px){.grid{grid-template-columns:minmax(0,1fr)}}
+</style>
+
+<div class="wrap">
+  <h1>Orbit options for the Jarvis globe</h1>
+  <p class="lead"><b>Why it looks still:</b> each orbit is a circle spun inside its own flat plane, and the ring under the globe is a flat circle too. A circle turned on itself looks the same every frame, so only a slow dot ever moved. The three options below move the orbits themselves. The live HUD is unchanged until you pick one.</p>
+  <div class="bar">
+    <div class="seg" id="states"><span>Jarvis is</span>
+      <button data-s="idle" aria-pressed="true">Idle</button><button data-s="listening">Listening</button><button data-s="thinking">Thinking</button><button data-s="speaking">Speaking</button></div>
+    <div class="seg" id="jobs"><span>Jobs running</span>
+      <button data-j="0">0</button><button data-j="1">1</button><button data-j="2" aria-pressed="true">2</button></div>
+  </div>
+  <div class="grid">
+    <section class="tile now"><div class="view" data-style="now"></div><div class="cap"><h2>Now <i>what the HUD shows today</i></h2><p>Orbits turn within their own plane, so they read as a still line.</p></div></section>
+    <section class="tile"><div class="view" data-style="sat"></div><div class="cap"><h2>A · Satellites <i>option A</i></h2><p>Each job is a satellite racing round its orbit with a comet tail, and the whole orbit swings around the globe. Its bright arc still shows steps done.</p></div></section>
+    <section class="tile"><div class="view" data-style="gyro"></div><div class="cap"><h2>B · Gyroscope <i>option B</i></h2><p>Rings tumble around the globe on different axes, like a gyroscope. Jobs light up their ring's arc; thinking spins them faster.</p></div></section>
+    <section class="tile"><div class="view" data-style="stream"></div><div class="cap"><h2>C · Light stream <i>option C</i></h2><p>Orbits are rivers of light flowing round the globe, with one dot per job step. Speaking sends ripples out from the core.</p></div></section>
+  </div>
+  <p class="foot">Sample jobs only. To choose, tell Jarvis "use orbit option A" (or B or C).</p>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+const T = window.THREE;
+const JOBS = [{ color: "#4cc9f0", done: 3, total: 5 }, { color: "#f72585", done: 0, total: 0 }];
+let state = "idle", jobCount = 2;
+const add = (c, o) => ({ color: c, transparent: true, opacity: o, blending: T.AdditiveBlending, depthWrite: false });
+function glowTex(inner, mid) {
+  const c = document.createElement("canvas"); c.width = c.height = 128;
+  const g = c.getContext("2d"), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, inner); gr.addColorStop(.25, mid); gr.addColorStop(1, "rgba(76,201,240,0)");
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return new T.CanvasTexture(c);
+}
+const hexA = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${n >> 8 & 255},${n & 255},${a})`; };
+const sprite = (color, s, o = 1) => { const m = new T.Sprite(new T.SpriteMaterial({ map: glowTex("#ffffff", hexA(color, .8)), ...add("#ffffff", o) })); m.scale.setScalar(s); return m; };
+const circle = (r, from, to, n = 128) => { const p = []; for (let i = 0; i <= n; i++) { const a = from + (to - from) * i / n; p.push(new T.Vector3(Math.cos(a) * r, Math.sin(a) * r, 0)); } return p; };
+const lineOf = (pts, mat) => new T.Line(new T.BufferGeometry().setFromPoints(pts), mat);
+function arcTube(r, frac, color, w = .028) {
+  const len = Math.max(.04, frac) * Math.PI * 2;
+  return new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(circle(r, 0, len, 64)), 96, w, 6, false), new T.MeshBasicMaterial(add(color, .95)));
+}
+function randDir() { const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, s = Math.sqrt(1 - u * u); return new T.Vector3(s * Math.cos(a), u, s * Math.sin(a)); }
+
+function makeView(el, style) {
+  const renderer = new T.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "low-power" });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2)); el.appendChild(renderer.domElement);
+  const scene = new T.Scene(), camera = new T.PerspectiveCamera(40, 4 / 3, .1, 100);
+  camera.position.set(0, .6, 8); camera.lookAt(0, 0, 0);
+  // the core, as in the live HUD
+  const core = new T.Group(); scene.add(core);
+  const outer = new T.LineSegments(new T.EdgesGeometry(new T.IcosahedronGeometry(1, 1)), new T.LineBasicMaterial(add("#4cc9f0", .85)));
+  const inner = new T.LineSegments(new T.EdgesGeometry(new T.IcosahedronGeometry(.62, 0)), new T.LineBasicMaterial(add("#bdf3ff", .9)));
+  core.add(outer, inner, new T.Mesh(new T.SphereGeometry(1.02, 32, 16), new T.MeshBasicMaterial({ ...add("#0d6f94", .18), side: T.BackSide })));
+  const glow = sprite("#4cc9f0", 2.6, .95); core.add(glow);
+  const halo = new T.Sprite(new T.SpriteMaterial({ map: glowTex("rgba(76,201,240,.5)", "rgba(76,201,240,.18)"), ...add("#ffffff", .7) })); halo.scale.setScalar(6.5); scene.add(halo);
+  const dp = []; for (let i = 0; i < 420; i++) { const v = randDir().multiplyScalar(1.35 + Math.random() * .5); dp.push(v.x, v.y, v.z); }
+  const dg = new T.BufferGeometry(); dg.setAttribute("position", new T.Float32BufferAttribute(dp, 3));
+  const dust = new T.Points(dg, new T.PointsMaterial({ ...add("#7fe3ff", .55), size: .035 })); scene.add(dust);
+  // the ring under the globe
+  const floor = new T.Group(); floor.position.y = -1.7; scene.add(floor);
+  const tp = []; for (let i = 0; i < 72; i++) { const a = i / 72 * Math.PI * 2, r2 = i % 6 ? 1.66 : 1.75; tp.push(Math.cos(a) * 1.6, 0, Math.sin(a) * 1.6, Math.cos(a) * r2, 0, Math.sin(a) * r2); }
+  const tg = new T.BufferGeometry(); tg.setAttribute("position", new T.Float32BufferAttribute(tp, 3));
+  const ticks = new T.LineSegments(tg, new T.LineBasicMaterial(add("#4cc9f0", .35)));
+  const flat = new T.Mesh(new T.RingGeometry(1.5, 1.52, 96), new T.MeshBasicMaterial({ ...add("#4cc9f0", .35), side: T.DoubleSide })); flat.rotation.x = -Math.PI / 2;
+  floor.add(flat, ticks);
+  let scan = null;
+  if (style !== "now") {   // a bright segment sweeping round the floor, so it visibly turns
+    scan = arcTube(1.56, .12, "#7fe3ff", .02); scan.rotation.x = -Math.PI / 2; floor.add(scan);
+  }
+  let orbits = [], ripples = [], rippleClock = 0;
+  function clear() { for (const o of orbits) scene.remove(o.root); orbits = []; }
+  function build() {
+    clear();
+    const jobs = JOBS.slice(0, jobCount);
+    const list = style === "now" ? jobs : jobs.length ? jobs : [{ color: "#7fe3ff", ambient: true }];
+    list.forEach((j, i) => {
+      const r = style === "gyro" ? 1.5 + i * .3 : 1.85 + i * .42, frac = j.total ? j.done / j.total : j.ambient ? 0 : .22;
+      const root = new T.Group(), plane = new T.Group(); root.add(plane); scene.add(root);
+      const o = { root, plane, r, j, frac, a: Math.random() * 6, sweep: !j.total && !j.ambient };
+      if (style === "now") {
+        plane.rotation.set(1.2 + i * .22, (i % 2 ? -1 : 1) * (.25 + i * .18), 0);
+        const base = lineOf(circle(r, 0, Math.PI * 2), new T.LineDashedMaterial({ ...add(j.color, .3), dashSize: .08, gapSize: .06 }));
+        base.computeLineDistances(); o.head = sprite(j.color, .32); plane.add(base, arcTube(r, frac, j.color), o.head);
+      } else if (style === "sat") {
+        root.rotation.z = (i % 2 ? -1 : 1) * .35; plane.rotation.x = 1.15 + i * .2;
+        plane.add(lineOf(circle(r, 0, Math.PI * 2), new T.LineBasicMaterial(add(j.color, .28))));
+        if (!j.ambient) plane.add(arcTube(r, frac, j.color));
+        o.head = sprite(j.color, .42); plane.add(o.head);
+        o.tail = []; for (let k = 1; k <= 16; k++) { const s = sprite(j.color, .36 * (1 - k / 18), .8 * (1 - k / 17)); o.tail.push(s); plane.add(s); }
+      } else if (style === "gyro") {
+        const axes = [[1.2, .3, 0], [.2, 1.1, .6], [.6, -.4, 1.3]];
+        plane.rotation.set(...axes[i % 3]); o.spin = [[.55, 0, .2], [0, .45, .3], [.35, .25, 0]][i % 3];
+        plane.add(new T.Mesh(new T.TorusGeometry(r, .008, 6, 160), new T.MeshBasicMaterial(add(j.color, .45))));
+        if (!j.ambient) plane.add(arcTube(r, frac, j.color, .03));
+        o.head = sprite(j.color, .34); plane.add(o.head);
+        if (j.ambient) {   // with no jobs, two more rings so it still looks like a gyroscope
+          for (const [k, c] of [[1, "#4cc9f0"], [2, "#bdf3ff"]]) {
+            const g = new T.Group(); g.rotation.set(...axes[k]); g.add(new T.Mesh(new T.TorusGeometry(r + k * .25, .008, 6, 160), new T.MeshBasicMaterial(add(c, .4))));
+            const b = sprite(c, .28); g.add(b); root.add(g); (o.extra ||= []).push({ g, b, spin: [[.55, 0, .2], [0, .45, .3], [.35, .25, 0]][k], r: r + k * .25 });
+          }
+        }
+      } else {
+        root.rotation.z = (i % 2 ? -1 : 1) * .3; plane.rotation.x = 1.2 + i * .2;
+        const M = 200, pos = new Float32Array(M * 3), col = new Float32Array(M * 3);
+        const g = new T.BufferGeometry(); g.setAttribute("position", new T.BufferAttribute(pos, 3)); g.setAttribute("color", new T.BufferAttribute(col, 3));
+        o.pts = new T.Points(g, new T.PointsMaterial({ size: .09, vertexColors: true, transparent: true, blending: T.AdditiveBlending, depthWrite: false }));
+        o.M = M; o.c = new T.Color(j.color); plane.add(o.pts);
+        if (j.total) for (let k = 0; k < j.total; k++) { const a = k / j.total * Math.PI * 2, s = sprite(j.color, k < j.done ? .3 : .16, k < j.done ? 1 : .4); s.position.set(Math.cos(a) * r, Math.sin(a) * r, 0); plane.add(s); }
+      }
+      orbits.push(o);
+    });
+  }
+  build();
+  function resize() { const w = el.clientWidth, h = el.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+  new ResizeObserver(resize).observe(el); resize();
+  let energy = 0;
+  return {
+    build,
+    frame(dt, t) {
+      const target = state === "speaking" ? .55 + .35 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 3.1)) : state === "listening" ? .25 + .2 * Math.abs(Math.sin(t * 5)) : state === "thinking" ? .3 : 0;
+      energy += (target - energy) * Math.min(1, dt * 10);
+      const spin = state === "thinking" ? 2.4 : 1;
+      outer.rotation.y += dt * .25 * spin; outer.rotation.x += dt * .08 * spin; inner.rotation.y -= dt * .5 * spin; inner.rotation.z += dt * .2 * spin;
+      dust.rotation.y -= dt * .05; core.scale.setScalar(1 + energy * .22 + Math.sin(t * 1.6) * .015);
+      glow.material.opacity = .75 + energy * .25; glow.scale.setScalar(2.4 + energy * 1.4); halo.material.opacity = .5 + energy * .4;
+      ticks.rotation.y += dt * (style === "now" ? .1 : .35 * spin); if (scan) scan.rotation.z += dt * 1.2 * spin;
+      for (const o of orbits) {
+        if (style === "now") {
+          o.plane.rotation.z += dt * (o.sweep ? .9 : .12);
+          const a = o.sweep ? 0 : Math.max(.04, o.frac) * Math.PI * 2; o.head.position.set(Math.cos(a) * o.r, Math.sin(a) * o.r, 0);
+        } else if (style === "sat") {
+          o.root.rotation.y += dt * .32 * spin;                     // the whole orbit swings round the globe
+          o.a += dt * (1.3 - o.r * .2) * spin * (1 + energy);        // the satellite races along it
+          o.head.position.set(Math.cos(o.a) * o.r, Math.sin(o.a) * o.r, 0);
+          o.tail.forEach((s, k) => { const a = o.a - (k + 1) * .07; s.position.set(Math.cos(a) * o.r, Math.sin(a) * o.r, 0); });
+        } else if (style === "gyro") {
+          const sp = spin * (1 + energy * 1.5);
+          o.plane.rotation.x += dt * o.spin[0] * sp; o.plane.rotation.y += dt * o.spin[1] * sp; o.plane.rotation.z += dt * o.spin[2] * sp;
+          o.a += dt * .9 * sp; o.head.position.set(Math.cos(o.a) * o.r, Math.sin(o.a) * o.r, 0);
+          for (const e of o.extra || []) { e.g.rotation.x += dt * e.spin[0] * sp; e.g.rotation.y += dt * e.spin[1] * sp; e.g.rotation.z += dt * e.spin[2] * sp;
+            const a = o.a * 1.3 + 2; e.b.position.set(Math.cos(a) * e.r, Math.sin(a) * e.r, 0); }
+        } else {
+          o.root.rotation.y += dt * .15 * spin; o.plane.rotation.x += Math.sin(t * .5) * dt * .08;
+          o.a += dt * (o.sweep ? 1.6 : .9) * spin * (1 + energy);
+          const pos = o.pts.geometry.attributes.position.array, col = o.pts.geometry.attributes.color.array;
+          for (let k = 0; k < o.M; k++) {
+            const base = k / o.M * Math.PI * 2, a = base + o.a * .35;
+            const rr = o.r + Math.sin(base * 9 + t * 2) * .03;
+            pos[k * 3] = Math.cos(a) * rr; pos[k * 3 + 1] = Math.sin(a) * rr; pos[k * 3 + 2] = 0;
+            let d = ((a - o.a) % (Math.PI * 2) + Math.PI * 3) % (Math.PI * 2) - Math.PI;   // distance from the bright packet
+            const b = .18 + .82 * Math.max(0, 1 - Math.abs(d) / 1.1);
+            col[k * 3] = o.c.r * b; col[k * 3 + 1] = o.c.g * b; col[k * 3 + 2] = o.c.b * b;
+          }
+          o.pts.geometry.attributes.position.needsUpdate = true; o.pts.geometry.attributes.color.needsUpdate = true;
+        }
+      }
+      if (style === "stream") {   // speaking: ripples out from the core
+        rippleClock += dt;
+        if (energy > .4 && rippleClock > .7) { rippleClock = 0;
+          const m = new T.Mesh(new T.RingGeometry(1.05, 1.07, 96), new T.MeshBasicMaterial({ ...add("#7fe3ff", .35), side: T.DoubleSide }));
+          m.lookAt(camera.position); scene.add(m); ripples.push({ m, t: 0 }); }
+        for (let i = ripples.length - 1; i >= 0; i--) { const p = ripples[i]; p.t += dt; p.m.scale.setScalar(1 + p.t * 1.6); p.m.material.opacity = Math.max(0, .35 - p.t * .3);
+          if (p.t > 1.6) { scene.remove(p.m); p.m.geometry.dispose(); ripples.splice(i, 1); } }
+      }
+      renderer.render(scene, camera);
+    },
+  };
+}
+
+const views = [];
+if (!T) document.querySelector(".foot").innerHTML = '<span class="err">3D could not load here (no internet for three.js). Open this page with a connection.</span>';
+else document.querySelectorAll(".view").forEach(el => { try { views.push(makeView(el, el.dataset.style)); } catch (e) { el.textContent = "3D unavailable: " + e.message; } });
+const press = (box, attr, v) => box.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset[attr] === v)));
+document.getElementById("states").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; state = b.dataset.s; press(e.currentTarget, "s", state); };
+document.getElementById("jobs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; jobCount = +b.dataset.j; press(e.currentTarget, "j", b.dataset.j); views.forEach(v => v.build()); };
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let last = 0, t = 0;
+function loop(ms) {
+  requestAnimationFrame(loop);
+  if (document.visibilityState !== "visible" || ms - last < 30) return;
+  const dt = Math.min(.1, (ms - (last || ms)) / 1000) * (still ? .25 : 1); last = ms; t += dt;
+  views.forEach(v => v.frame(dt, t));
+}
+requestAnimationFrame(loop);
+}
+</script>

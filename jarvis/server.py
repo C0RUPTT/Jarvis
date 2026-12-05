@@ -259,6 +259,14 @@ def create_app(config: Config, speak_on_laptop: bool = False):
         return FileResponse(WEB_DIR / "sw.js", media_type="application/javascript",
                             headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
+    @app.get("/orbits")
+    def orbit_options():
+        """Preview of the HUD globe's orbit options (sample data only; the live HUD is unchanged)."""
+        from fastapi.responses import HTMLResponse
+
+        head = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+        return HTMLResponse(head + (WEB_DIR / "orbits.html").read_text(), headers={"Cache-Control": "no-cache"})
+
     @app.get("/hud.js")
     def hud_script():
         """The HUD tab's drawing code, loaded only when the HUD is opened (so the voice app stays lean)."""
