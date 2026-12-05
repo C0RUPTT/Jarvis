@@ -338,8 +338,14 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
       guard = setInterval(() => {   // stuck (no progress for 3 s): move on rather than wait forever
         if (player.currentTime === last) { if (++still >= 6) finish(); } else { still = 0; last = player.currentTime; }
       }, 500);
-      player.play().catch((e) => {
-        if (e && e.name === "NotAllowedError") audioBlocked = true;   // iPhone wants a tap before sound
+      player.play().catch(async (e) => {
+        if (e && e.name === "NotAllowedError") {   // no tap yet: play it through the mic's audio engine
+          finished = true; clearInterval(guard); player.onended = player.onerror = player.onpause = null;
+          const r = await playViaEngine(blob);
+          URL.revokeObjectURL(url);
+          if (r === "failed") audioBlocked = true; else diag("spoke-via-engine");   // iPhone wants a tap before sound
+          return resolve(r);
+        }
         finish("failed");
       });
     });
@@ -378,7 +384,12 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
         player.src = "data:audio/mpeg;base64," + data.audio;
         player.onended = player.onerror = resolve;
         setTimeout(resolve, 60000);
-        player.play().catch(() => speakLocally(data.speech, resolve));
+        player.play().catch(async () => {
+          const bin = atob(data.audio), bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          if ((await playViaEngine(new Blob([bytes], { type: "audio/mpeg" }))) === "failed") speakLocally(data.speech, resolve);
+          else resolve();
+        });
       } else speakLocally(data.speech || data.reply, resolve);
     });
   }
@@ -433,9 +444,26 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
   function stopBargeWatch() { clearInterval(bargeTimer); bargeTimer = null; }
 
   let localSpeaking = false, audioBlocked = false;
+  // Playing through the mic's audio engine instead of the <audio> player. iPhone won't let a page
+  // start the player without a tap, but an audio engine that started while the mic is on can play
+  // sound. That's what lets Jarvis answer out loud when listening started by itself (no tap).
+  let ctxSource = null, ctxPlaying = false;
+  async function playViaEngine(blob) {
+    if (!audioCtx || audioCtx.state !== "running") return "failed";
+    try {
+      const buf = await audioCtx.decodeAudioData(await blob.arrayBuffer());
+      return await new Promise((resolve) => {
+        const src = audioCtx.createBufferSource(); src.buffer = buf; src.connect(audioCtx.destination);
+        ctxSource = src; ctxPlaying = true;
+        src.onended = () => { ctxPlaying = false; if (ctxSource === src) ctxSource = null; resolve(); };
+        src.start();
+      });
+    } catch (e) { diag("engine-play-failed", { error: String(e?.name || e) }); ctxPlaying = false; return "failed"; }
+  }
   function stopSpeaking() {
     stopBargeWatch();
     speechRun++;
+    if (ctxSource) { const s = ctxSource; ctxSource = null; ctxPlaying = false; try { s.onended?.(); s.stop(); } catch {} }
     player.pause(); player.onended && player.onended();
     if ("speechSynthesis" in window) speechSynthesis.cancel();
   }
@@ -499,6 +527,9 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
   if (safeGet("jarvis-stt-v") !== "4") { safeSet("jarvis-stt", "server"); safeSet("jarvis-stt-v", "4"); }
   let lastTap = 0;
   document.addEventListener("pointerdown", () => { lastTap = Date.now(); }, true);
+  // Listening starts by itself when the app opens or you come back to it (no tap). Type
+  // "auto listen off" in the text box to go back to tap-to-talk, "auto listen on" to undo.
+  let autoListen = safeGet("jarvis-autolisten") !== "off";
   let useSR = !!SR && safeGet("jarvis-stt") === "phone", rec = null, srTimer = null, srCaptureFails = 0, srNetworkFails = 0;
 
   // Diagnostics: what the microphone is doing, in Jarvis's log (/logs), to fix problems remotely.
@@ -624,7 +655,7 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
   // forever after the silent unlock at the first tap, which kept the app from ever listening.
   function jarvisTalking() {
     const playing = !player.paused && !player.ended && player.currentTime > 0;
-    return playing || localSpeaking || announcing;
+    return playing || localSpeaking || announcing || ctxPlaying;
   }
   let listenWhenQuiet = null;
   function listenAfterSpeech() {
@@ -812,7 +843,7 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
   // Reloaded by iPhone mid-conversation (common for the home-screen app): one tap carries on.
   (() => {
     let last = 0; try { last = +localStorage.getItem("jarvis-active") || 0; } catch {}
-    if (!token || handoff || !last || Date.now() - last > 10 * 60 * 1000) return;
+    if (!token || handoff || autoListen || !last || Date.now() - last > 10 * 60 * 1000) return;
     diag("reloaded-mid-conversation", { ago: Math.round((Date.now() - last) / 1000) });
     const cover = document.createElement("div");
     cover.id = "handoff";
@@ -822,7 +853,7 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
   })();
   // Siri handed over: one tap starts hands-free talking (iPhone needs a tap before it lets a page
   // use the speaker), so cover the screen with a big tap target.
-  if (handoff && token) {
+  if (handoff && token && !autoListen) {
     const cover = document.createElement("div");
     cover.id = "handoff";
     cover.innerHTML = "<div><b>Tap anywhere</b><br>to keep talking to Jarvis</div>";
@@ -875,11 +906,11 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
     diag("needs-tap", { reason });
     conversation = false; tapToResume = true; pauseMic();
     if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
-    setState("idle", "Tap anywhere to keep talking");
+    setState("idle", "Tap anywhere to start listening");
     if (!document.getElementById("handoff")) {   // impossible to miss: one tap restarts listening and voice
       const cover = document.createElement("div");
       cover.id = "handoff";
-      cover.innerHTML = "<div><b>Tap anywhere</b><br>to continue talking to Jarvis</div>";
+      cover.innerHTML = "<div><b>Tap anywhere</b><br>to start listening</div>";
       document.body.appendChild(cover);
       cover.onclick = () => { cover.remove(); tapToResume = false; startConversation(); };
     }
@@ -920,6 +951,23 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
     conversation = true;
     await keepScreenOn();
     listen();
+  }
+  // Start listening without a tap: when the app has connected to Jarvis, and whenever you come back to
+  // it. If iPhone insists on a tap (it can, for the mic or for sound), the "Tap anywhere" screen
+  // appears instead, and what happened is written to Jarvis's log (/logs, "autostart" lines).
+  let autoStarted = 0;
+  function autoStart(reason) {
+    if (!autoListen || !token || document.body.classList.contains("needs-token")) return;
+    if (conversation || document.visibilityState !== "visible") return;
+    if (state === "thinking" || state === "speaking" || jarvisTalking() || announcing) return;
+    if (state === "standby" && useSR) return;      // standby with "Hey Jarvis": it's already listening for that
+    if (Date.now() - autoStarted < 3000) return;    // open + focus + pageshow arrive together
+    autoStarted = Date.now();
+    diag("autostart", { reason, standby: state === "standby" });
+    if (state === "standby") stopWake?.();
+    document.getElementById("handoff")?.remove();
+    tapToResume = false;
+    startConversation();
   }
   function endConversation() {
     markActive(false);
@@ -1036,6 +1084,10 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
       const v = text.split(" ").pop().toLowerCase(); safeSet("jarvis-bargein", v); $("text").value = "";
       add("sys", { on: "Talking over Jarvis interrupts it, on the speaker too.", off: "Interrupt by tapping only.",
         auto: "Talking over Jarvis interrupts it when you're on headphones or AirPods." }[v]); return;
+    }
+    if (/^auto ?listen(ing)? (on|off)$/i.test(text)) {
+      autoListen = /on$/i.test(text); safeSet("jarvis-autolisten", autoListen ? "on" : "off"); $("text").value = "";
+      add("sys", autoListen ? "Listening starts by itself when you open the app." : "Tap the orb to talk (listening won't start by itself)."); return;
     }
     if (/^(phone|server) listening$/i.test(text)) {
       const phone = /^phone/i.test(text); safeSet("jarvis-stt", phone ? "phone" : "server"); useSR = phone && !!SR;
@@ -1155,13 +1207,13 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
   async function onReturn() {
     if (document.visibilityState !== "visible") return;
     if (conversation) await keepScreenOn();
-    if (!resumeOnReturn) return;
+    if (!resumeOnReturn) { if (!conversation) setTimeout(() => autoStart("return"), 400); return; }
     resumeOnReturn = false;
     diag("app-visible", { state, conversation });
     await new Promise(r => setTimeout(r, 400));    // let iPhone hand the audio back
     if (audioCtx && audioCtx.state !== "running")   // (can hang on a frozen page: a second at most)
       await Promise.race([audioCtx.resume().catch(() => {}), new Promise(r => setTimeout(r, 1000))]);
-    if (state === "standby") { listenForWake(); return; }
+    if (state === "standby") { if (autoListen && !useSR) autoStart("return"); else listenForWake(); return; }
     if (state === "speaking" || jarvisTalking()) return;   // mid-reply: listening starts when it ends
     if (conversation && state !== "thinking") {
       listen();   // a pending answer resumes on its own (collect)
@@ -1207,6 +1259,7 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
       clearTimeout(slow);
       if (state === "idle") setState("idle");
       add("sys", `Connected. At your service, ${s.user_name}.`);
+      autoStart(attempt ? "connected-after-retry" : "open");
     } catch (e) {
       clearTimeout(slow);
       if (/Bad token/.test(e.message)) return;

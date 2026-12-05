@@ -1,7 +1,7 @@
 // Opens the Jarvis app instantly: the page is kept on the phone and shown at once, and a fresh copy
 // is fetched from the server in the background for next time (updates show from the next opening).
 // Only the app page and the HUD's code are cached; everything Jarvis says or does still goes to the server.
-const CACHE = "jarvis-app-v3";
+const CACHE = "jarvis-app-v4";
 const KEPT = ["/", "/hud.js"];
 
 self.addEventListener("install", (e) => {

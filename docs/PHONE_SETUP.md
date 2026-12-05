@@ -117,8 +117,15 @@ Only your own devices on your Tailscale network can reach this address. It isn't
 ### A. The Jarvis app (conversation mode)
 1. In **Safari**, open `https://my-laptop.tail1234.ts.net/?token=YOUR_TOKEN`.
 2. Tap **Share, then Add to Home Screen**. You now have a Jarvis icon.
-3. Open it and tap the orb. Allow the microphone. Then just talk:
+3. Open it and allow the microphone. It starts listening by itself as soon as it has connected to
+   Jarvis, and again whenever you come back to the app. Then just talk:
    - It listens, notices when you stop talking, answers out loud, and listens again.
+   - The home-screen app asks for the microphone each time it's opened fresh (an iOS rule for
+     home-screen web apps). In Safari, open the page, tap **aA**, then **Website Settings**, then
+     **Microphone: Allow**, and it won't ask.
+   - If iOS still wants a tap (it can after a phone call or Siri), the screen says
+     "Tap anywhere to start listening". One tap anywhere starts it.
+   - Type `auto listen off` in the text box to go back to tap-to-talk, and `auto listen on` to undo it.
    - Tap the orb while it's talking to interrupt. Tap again to stop the conversation.
    - Say "goodbye" or "that's all" to end the conversation.
    - The screen stays on while a conversation is active. Keep the app in front: iOS pauses
