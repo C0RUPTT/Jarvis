@@ -284,7 +284,9 @@ function orbitsFor(d) {
       total: steps.length, done, dev: true,
       label: `DEV #${i.id}${i.status === "waiting" ? " · NEEDS YOU" : i.status === "queued" ? " · QUEUED" : steps.length ? ` · ${done}/${steps.length}` : ""}` };
   });
-  return [...jobs.slice(0, 4 - dev.length), ...dev];
+  const all = [...jobs.slice(0, 4 - dev.length), ...dev];
+  // nothing running: one quiet stream, so the globe is never still (as in the /orbits preview)
+  return all.length ? all : [{ id: "idle", color: "#7fe3ff", status: "running", total: 0, done: 0, ambient: true }];
 }
 
 function renderJobs(jobs) {
@@ -621,9 +623,9 @@ function createScene(THREE, stage, labels) {
       let r = rings.get(j.id);
       if (!r || r.leaving) { if (r) scene.remove(r.group); r = makeRing(j, i); rings.set(j.id, r); }
       if (r.color !== j.color) { r.color = j.color; r.c.set(j.color); r.head.material.map = glowTexture(THREE, "#ffffff", j.color); }
-      r.label = j.label || `#${j.id}${j.status === "queued" ? " · QUEUED" : j.total ? ` · ${j.done}/${j.total}` : ""}`;
+      r.label = j.ambient ? "" : j.label || `#${j.id}${j.status === "queued" ? " · QUEUED" : j.total ? ` · ${j.done}/${j.total}` : ""}`;
       r.queued = j.status === "queued";
-      r.sweep = j.status === "running" && !j.total;
+      r.sweep = j.status === "running" && !j.total && !j.ambient;
       setSteps(r, r.queued ? 0 : j.done, j.total || 0);
       r.head.visible = !r.queued;
     });
@@ -713,7 +715,7 @@ function createScene(THREE, stage, labels) {
       if (!el) { el = document.createElement("div"); el.className = "lbl"; labels.appendChild(el); labelEls.set(id, el); }
       r.head.getWorldPosition(v).project(camera);
       el.style.left = `${(v.x + 1) / 2 * w}px`; el.style.top = `${(1 - v.y) / 2 * h}px`;
-      el.style.color = r.color; el.textContent = r.label || ""; el.style.opacity = r.leaving ? 0 : 1;
+      el.style.color = r.color; el.textContent = r.label || ""; el.style.opacity = r.leaving ? 0 : 1; el.hidden = !r.label;
     }
     for (const [id, el] of labelEls) if (!rings.has(id)) { el.remove(); labelEls.delete(id); }
   }
