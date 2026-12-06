@@ -86,6 +86,7 @@ def main() -> int:
     done = devwork.session_finished(tmp, "session_dev1", f"Pushed it. dev request #{req['id']} is done.")
     assert done and devwork.view(tmp)[0]["status"] == "done", devwork.view(tmp)
     assert devwork.question_in("Built it. Do you want it on the HUD too?").endswith("too?")
+    assert "function flow(" in hud_js, "HUD orbits are not the Light stream style"
     assert "function orbitsFor" in hud_js and "DEV #" in hud_js, "dev requests missing from the HUD globe"
     assert "dev" in hud.snapshot(SimpleNamespace(user_name="sir", data_dir=tmp), None, announcer)
     # web app speech: a sentence said before a tool call is never said again in the final answer

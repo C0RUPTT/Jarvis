@@ -2,7 +2,8 @@
 // the HUD tab is opened, so the voice app itself stays exactly as it was.
 //
 //  - a glowing 3D core that reacts to the conversation (listening level, thinking, speaking)
-//  - one orbiting ring per background job (and per open Jarvis development request, in violet); its bright arc is the job's to-do list (step 3 of 5),
+//  - one orbit per background job (and per open Jarvis development request, in violet): a stream of
+//    light flowing round the globe ("Light stream", picked from /orbits); its bright arc is the job's to-do list (step 3 of 5),
 //    a sweeping arc when the job hasn't shared steps yet; a gold flash when a job finishes
 //  - job cards, a live activity feed, timer arcs, the next reminders and server gauges
 //  - a holographic screen for pictures and videos Jarvis shows you (show_on_screen), and a camera
@@ -571,30 +572,47 @@ function createScene(THREE, stage, labels) {
   { const p = []; for (let i = 0; i < 72; i++) { const a = i / 72 * Math.PI * 2, r1 = 1.6, r2 = i % 6 ? 1.66 : 1.75; p.push(Math.cos(a) * r1, 0, Math.sin(a) * r1, Math.cos(a) * r2, 0, Math.sin(a) * r2); }
     ticks.geometry.setAttribute("position", new THREE.Float32BufferAttribute(p, 3)); ticks.position.y = -1.7; }
 
-  // one orbit per job
-  const rings = new Map();   // id -> {group, base, arc, head, radius, color, frac, sweep}
-  const flashes = [];
+  // a bright segment sweeping round the floor ring, so it visibly turns
+  const scan = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(circlePoints(1.56, 0, Math.PI * .24, 24)), 24, .02, 6, false),
+    new THREE.MeshBasicMaterial(additive("#7fe3ff", .9)));
+  scan.rotation.x = -Math.PI / 2; scan.position.y = -1.7; add(scan);
+
+  // One orbit per job (and per open dev request): a river of light flowing round the globe, the
+  // whole orbit slowly swinging around it, with one dot per step (bright = done). Queued: dim, slow.
+  // (Option C, "Light stream", from /orbits. Before, orbits turned within their own plane and
+  // looked like a still line.)
+  const rings = new Map();   // id -> {group, plane, pts, head, steps, radius, color, ...}
+  const flashes = [], ripples = [];
+  let rippleClock = 0;
+  const FLOW = 200;
   function circlePoints(r, from, to, n = 96) {
     const p = []; for (let i = 0; i <= n; i++) { const a = from + (to - from) * i / n; p.push(new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, 0)); } return p;
   }
   function makeRing(job, index) {
-    const radius = 1.85 + index * .42, group = new THREE.Group();
-    group.rotation.set(1.2 + index * .22, (index % 2 ? -1 : 1) * (.25 + index * .18), 0);
-    const base = new THREE.Line(new THREE.BufferGeometry().setFromPoints(circlePoints(radius, 0, Math.PI * 2, 128)),
-      new THREE.LineDashedMaterial({ ...additive(job.color, .3), dashSize: .08, gapSize: .06 }));
-    base.computeLineDistances();
+    const radius = 1.85 + index * .42, group = new THREE.Group(), plane = new THREE.Group();
+    group.rotation.z = (index % 2 ? -1 : 1) * .3; group.rotation.y = index * 1.3;
+    plane.rotation.x = 1.2 + index * .2; group.add(plane);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(FLOW * 3), 3));
+    g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(FLOW * 3), 3));
+    const pts = new THREE.Points(g, new THREE.PointsMaterial({ size: .09, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
     const head = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(THREE, "#ffffff", job.color), ...additive("#ffffff", 1) }));
-    head.scale.setScalar(.32);
-    group.add(base, head); add(group);
-    return { group, base, arc: null, head, radius, color: job.color, frac: -1, phase: Math.random() * 6 };
+    head.scale.setScalar(.3);
+    const steps = new THREE.Group();
+    plane.add(pts, head, steps); add(group);
+    return { group, plane, pts, head, steps, stepKey: "", radius, color: job.color, c: new THREE.Color(job.color),
+      tiltX: plane.rotation.x, a: Math.random() * 6, phase: Math.random() * 6 };
   }
-  function setArc(r, frac) {
-    if (r.arc) { r.group.remove(r.arc); r.arc.geometry.dispose(); }
-    const len = Math.max(.04, frac) * Math.PI * 2;
-    const curve = new THREE.CatmullRomCurve3(circlePoints(r.radius, 0, len, Math.max(8, Math.round(64 * frac))));
-    r.arc = new THREE.Mesh(new THREE.TubeGeometry(curve, Math.max(8, Math.round(96 * frac)), .028, 6, false),
-      new THREE.MeshBasicMaterial(additive(r.color, .95)));
-    r.group.add(r.arc); r.frac = frac;
+  function setSteps(r, done, total) {
+    const key = `${r.color}|${done}/${total}`;
+    if (key === r.stepKey) return;
+    r.stepKey = key;
+    for (const s of [...r.steps.children]) { r.steps.remove(s); s.material.dispose(); }
+    for (let k = 0; k < Math.min(total, 24); k++) {
+      const a = k / Math.min(total, 24) * Math.PI * 2, on = k < done;
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(THREE, "#ffffff", r.color), ...additive("#ffffff", on ? 1 : .4) }));
+      s.scale.setScalar(on ? .26 : .14); s.position.set(Math.cos(a) * r.radius, Math.sin(a) * r.radius, 0); r.steps.add(s);
+    }
   }
   function setJobs(jobs) {
     const ids = new Set(jobs.map(j => j.id));
@@ -602,24 +620,37 @@ function createScene(THREE, stage, labels) {
     jobs.forEach((j, i) => {
       let r = rings.get(j.id);
       if (!r || r.leaving) { if (r) scene.remove(r.group); r = makeRing(j, i); rings.set(j.id, r); }
-      if (r.color !== j.color) { r.color = j.color; r.base.material.color.set(j.color); r.head.material.map = glowTexture(THREE, "#ffffff", j.color); r.frac = -1; }
+      if (r.color !== j.color) { r.color = j.color; r.c.set(j.color); r.head.material.map = glowTexture(THREE, "#ffffff", j.color); }
       r.label = j.label || `#${j.id}${j.status === "queued" ? " · QUEUED" : j.total ? ` · ${j.done}/${j.total}` : ""}`;
       r.queued = j.status === "queued";
       r.sweep = j.status === "running" && !j.total;
-      const frac = r.queued ? 0 : r.sweep ? .22 : j.done / j.total;
-      if (Math.abs(frac - r.frac) > .001) setArc(r, frac);
-      if (r.arc) r.arc.visible = !r.queued;
+      setSteps(r, r.queued ? 0 : j.done, j.total || 0);
       r.head.visible = !r.queued;
-      r.base.material.opacity = r.queued ? .18 : .3;
     });
   }
   function flash(id, color) {
     const r = rings.get(id);
     const radius = r ? r.radius : 2;
     const m = new THREE.Mesh(new THREE.TorusGeometry(radius, .05, 8, 128), new THREE.MeshBasicMaterial(additive(color, 1)));
-    if (r) m.rotation.copy(r.group.rotation); else m.rotation.x = 1.2;
+    if (r) { r.group.updateMatrixWorld(); r.plane.getWorldQuaternion(m.quaternion); } else m.rotation.x = 1.2;
     add(m); flashes.push({ m, t: 0 });
     if (r) { scene.remove(r.group); rings.delete(id); }
+  }
+  function flow(r, dt, t, spin) {
+    r.group.rotation.y += dt * .15 * spin;                                  // the orbit swings round the globe
+    r.plane.rotation.x = r.tiltX + Math.sin(t * .5 + r.phase) * .12;        // and gently rocks
+    r.a += dt * (r.sweep ? 1.6 : .9) * spin * (1 + energy) * (r.queued ? .3 : 1);
+    const pos = r.pts.geometry.attributes.position.array, col = r.pts.geometry.attributes.color.array, TAU = Math.PI * 2;
+    for (let k = 0; k < FLOW; k++) {
+      const base = k / FLOW * TAU, a = base + r.a * .35, rr = r.radius + Math.sin(base * 9 + t * 2) * .03;
+      pos[k * 3] = Math.cos(a) * rr; pos[k * 3 + 1] = Math.sin(a) * rr; pos[k * 3 + 2] = 0;
+      const d = ((a - r.a) % TAU + TAU * 1.5) % TAU - Math.PI;               // distance from the bright packet
+      const b = (.18 + .82 * Math.max(0, 1 - Math.abs(d) / 1.1)) * (r.queued ? .4 : 1);
+      col[k * 3] = r.c.r * b; col[k * 3 + 1] = r.c.g * b; col[k * 3 + 2] = r.c.b * b;
+    }
+    r.pts.geometry.attributes.position.needsUpdate = true; r.pts.geometry.attributes.color.needsUpdate = true;
+    r.head.position.set(Math.cos(r.a) * r.radius, Math.sin(r.a) * r.radius, 0);
+    r.head.scale.setScalar(.28 + .08 * Math.sin(t * 4 + r.phase));
   }
 
   // label elements, positioned over the canvas each frame
@@ -654,13 +685,21 @@ function createScene(THREE, stage, labels) {
     glow.material.opacity = (.75 + energy * .25) * dim; glow.scale.setScalar(2.4 + energy * 1.4);
     halo.material.opacity = (.5 + energy * .4) * dim;
     outer.material.opacity = .85 * dim; inner.material.opacity = .9 * dim;
-    ticks.rotation.y += dt * .1;
+    ticks.rotation.y += dt * .35 * spin; scan.rotation.z += dt * 1.2 * spin;
     for (const [id, r] of rings) {
       if (r.leaving) { r.leaving += dt; r.group.scale.setScalar(Math.max(.01, 1 - r.leaving)); if (r.leaving > 1) { scene.remove(r.group); rings.delete(id); } continue; }
-      r.group.rotation.z += dt * (r.sweep ? .9 : .12);
-      const a = r.sweep ? 0 : Math.max(.04, r.frac) * Math.PI * 2;
-      r.head.position.set(Math.cos(a) * r.radius, Math.sin(a) * r.radius, 0);
-      r.head.scale.setScalar(.28 + .08 * Math.sin(t * 4 + r.phase));
+      flow(r, dt, t, spin);
+    }
+    // speaking: soft ripples out from the core
+    rippleClock += dt;
+    if (energy > .4 && st === "speaking" && rippleClock > .7) {
+      rippleClock = 0;
+      const m = new THREE.Mesh(new THREE.RingGeometry(1.05, 1.07, 96), new THREE.MeshBasicMaterial({ ...additive("#7fe3ff", .35), side: THREE.DoubleSide }));
+      m.lookAt(camera.position); add(m); ripples.push({ m, t: 0 });
+    }
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const p = ripples[i]; p.t += dt; p.m.scale.setScalar(1 + p.t * 1.6); p.m.material.opacity = Math.max(0, .35 - p.t * .3) * dim;
+      if (p.t > 1.2) { scene.remove(p.m); p.m.geometry.dispose(); p.m.material.dispose(); ripples.splice(i, 1); }
     }
     for (let i = flashes.length - 1; i >= 0; i--) {
       const f = flashes[i]; f.t += dt;
