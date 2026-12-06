@@ -199,3 +199,73 @@ def read_file(repo: str, branch: str, path: str) -> str:
             return resp.read().decode("utf-8", "replace")[:20000]
     except Exception:  # noqa: BLE001
         return ""
+
+
+# -- is a cloud session still open? ------------------------------------------------------------
+# The user archives (or deletes) a session in the Claude app when they're finished with it; a job
+# or dev request still marked "working" for it is then done. Claude Code itself reads a session from
+# GET https://api.anthropic.com/v1/sessions/{id} (beta "ccr-byoc-2025-07-29") with the same Claude
+# login the server's `claude` uses; the session's "status" is "archived" once archived, and the
+# request fails with 404 once it's deleted.
+
+ENDED = ("archived", "deleted")
+_states: dict[str, tuple[float, str]] = {}   # session id -> (checked at, state)
+_api_ok = [False]   # seen a real answer from the sessions API (so a 404 can be trusted as "deleted")
+
+
+def _claude_login() -> tuple[str, str]:
+    """(access token, organization id) of the server's Claude login, as Claude Code stores them."""
+    from pathlib import Path
+
+    home = Path(os.getenv("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    token = os.getenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+    if not token:
+        try:
+            token = json.loads((home / ".credentials.json").read_text())["claudeAiOauth"]["accessToken"]
+        except (OSError, ValueError, KeyError, TypeError):
+            token = ""
+    org = os.getenv("CLAUDE_CODE_ORGANIZATION_UUID", "")
+    for path in (Path.home() / ".claude.json", home / ".claude.json"):
+        if org:
+            break
+        try:
+            org = json.loads(path.read_text())["oauthAccount"]["organizationUuid"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return token, org
+
+
+def session_state(session: str, max_age: float = 120) -> str:
+    """'archived', 'deleted', 'active', or '' when it can't be told (no Claude login, network or API
+    trouble). Only 'archived' and 'deleted' ever change anything. Answers are kept for max_age s."""
+    from .claude_sessions import normalize
+
+    sid = normalize(session or "")
+    if not sid.startswith("session_"):
+        return ""
+    cached = _states.get(sid)
+    if cached and time.time() - cached[0] < max_age:
+        return cached[1]
+    token, org = _claude_login()
+    if not token:
+        return ""
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+               "anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29"}
+    if org:
+        headers["x-organization-uuid"] = org
+    req = urllib.request.Request(f"https://api.anthropic.com/v1/sessions/{urllib.parse.quote(sid)}", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.load(resp)
+        _api_ok[0] = True
+        archived = str(data.get("status") or data.get("session_status") or "").lower() == "archived"
+        state = "archived" if archived or data.get("archived_at") else "active"
+    except urllib.error.HTTPError as e:
+        # 404: deleted, but only trusted once the API has answered for some session (a wrong login
+        # or a changed API must never close everything).
+        state = "deleted" if e.code in (404, 410) and _api_ok[0] else ""
+    except Exception:  # noqa: BLE001 - network trouble: say nothing
+        state = ""
+    if state:
+        _states[sid] = (time.time(), state)
+    return state

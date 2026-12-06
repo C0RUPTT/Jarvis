@@ -93,6 +93,12 @@ def main() -> int:
     from jarvis import spoken
 
     assert spoken.unspoken(["Let me check."], "Right. Let me check. It's nine.") == ["Right.", "It's nine."]
+    # a dev request whose Claude Code session was archived in the Claude app is done, not "working"
+    from jarvis import session_sweep
+
+    gone = devwork.add(tmp, "Closed in the app.", session="session_closed1")
+    session_sweep.sweep(tmp, None, state=lambda sid: "archived" if sid == "session_closed1" else "active")
+    assert next(i for i in devwork.load(tmp) if i["id"] == gone["id"])["status"] == "done"
     print("selftest ok")
     return 0
 

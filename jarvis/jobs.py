@@ -370,6 +370,20 @@ class JobRunner:
                 self._save()
             self.on_finished(job)
 
+    def end_with_session(self, job: Job, how: str) -> bool:
+        """The user archived or deleted the job's cloud session in the Claude app: they're finished
+        with it, so it's done (not "running" until the 6-hour timeout). Not announced: they did it.
+        Its watcher stops on its own. False if it wasn't running."""
+        with self._lock:
+            if job.status != "running":
+                return False
+            job.status, job.finished = "done", time.time()
+            job.result = (f"You {how} its Claude Code session, so it's marked done."
+                          + (f" Last update it pushed: {job.milestone}" if job.milestone else ""))
+            job.activity = (job.activity + [f"{time.strftime('%H:%M:%S')}  Session {how} in the Claude app: done."])[-40:]
+            self._save()
+        return True
+
     def _note_activity(self, job: Job, event: dict) -> None:
         """Turn a worker message into short human-readable activity lines for the dashboard."""
         for block in (event.get("message") or {}).get("content") or []:

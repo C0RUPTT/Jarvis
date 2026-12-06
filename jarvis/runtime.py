@@ -413,6 +413,9 @@ def build(config: Config, speak: Callable[[str], None] | None = None,
             f"app: {job.cloud_url}", quiet=True)
         ctx.extras["jobs"] = jobs
 
+    from . import session_sweep
+
+    session_sweep.start(config.data_dir, jobs)   # sessions archived/deleted in the Claude app: done
     from .tools import reminders, watchers
 
     reminders.start(ctx)

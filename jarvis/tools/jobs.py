@@ -38,9 +38,10 @@ def start_job(ctx, task: str, follow_up_of: int | None = None, quiet: bool = Fal
                     "plus work sent to Jarvis development (improve_jarvis requests and messages to the "
                     "Jarvis session) with its status, latest progress and any question it's waiting on.")
 def job_status(ctx):
-    from .. import devwork
+    from .. import devwork, session_sweep
 
     jobs = ctx.extras.get("jobs")
+    session_sweep.maybe_sweep(ctx.config.data_dir, jobs)   # closed sessions show as done
     parts = [jobs.summary() if jobs is not None else "Background jobs aren't available in this mode.",
              devwork.describe(ctx.config.data_dir, jobs)]
     return "\n\n".join(parts)
@@ -55,8 +56,9 @@ def job_status(ctx):
     "never say you can't see its progress.",
 )
 def jarvis_dev_status(ctx):
-    from .. import devwork
+    from .. import devwork, session_sweep
 
+    session_sweep.maybe_sweep(ctx.config.data_dir, ctx.extras.get("jobs"))
     return devwork.describe(ctx.config.data_dir, ctx.extras.get("jobs"))
 
 

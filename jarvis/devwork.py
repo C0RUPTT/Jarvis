@@ -152,6 +152,33 @@ def session_finished(data_dir: Path, session: str, summary: str) -> list[dict]:
         return hit
 
 
+ENDED_NOTE = {"archived": "You archived its Claude Code session, so it's marked done.",
+              "deleted": "You deleted its Claude Code session, so it's marked done."}
+
+
+def close_ended(data_dir: Path, state) -> list[dict]:
+    """Open requests whose session the user archived or deleted in the Claude app: done.
+    state(session_id) -> 'archived' | 'deleted' | anything else (left alone). Returns those closed."""
+    sids = {i["session"] for i in load(data_dir)
+            if i.get("via") == "session" and i.get("status") in ACTIVE and i.get("session")}
+    ended = {}
+    for sid in sids:   # outside the lock: these are network calls
+        s = state(sid)
+        if s in ENDED_NOTE:
+            ended[sid] = s
+    if not ended:
+        return []
+    with _lock:
+        items = load(data_dir)
+        hit = [i for i in items if i.get("via") == "session" and i.get("status") in ACTIVE and i.get("session") in ended]
+        for it in hit:
+            it.update(status="done", question="", note=ENDED_NOTE[ended[it["session"]]],
+                      finished=time.time(), updated=time.time())
+        if hit:
+            _save(data_dir, items)
+        return hit
+
+
 def answered(data_dir: Path, session: str) -> None:
     """The user replied to a session that was waiting on them: it's working again."""
     from . import claude_sessions
