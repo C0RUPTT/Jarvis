@@ -40,12 +40,14 @@ button[aria-pressed=true]{background:#0f3550;border-color:var(--cyan);color:#fff
 
 <div class="wrap">
   <h1>Orbit options for the Jarvis globe</h1>
-  <p class="lead"><b>Why it looks still:</b> each orbit is a circle spun inside its own flat plane, and the ring under the globe is a flat circle too. A circle turned on itself looks the same every frame, so only a slow dot ever moved. The three options below move the orbits themselves. The live HUD is unchanged until you pick one.</p>
+  <p class="lead"><b>Why it looks still:</b> each orbit is a circle spun inside its own flat plane, and the ring under the globe is a flat circle too. A circle turned on itself looks the same every frame, so only a slow dot ever moved. The three options below move the orbits themselves. The live HUD keeps today's style until you pick one.</p>
   <div class="bar">
     <div class="seg" id="states"><span>Jarvis is</span>
       <button data-s="idle" aria-pressed="true">Idle</button><button data-s="listening">Listening</button><button data-s="thinking">Thinking</button><button data-s="speaking">Speaking</button></div>
     <div class="seg" id="jobs"><span>Jobs running</span>
       <button data-j="0">0</button><button data-j="1">1</button><button data-j="2" aria-pressed="true">2</button></div>
+    <div class="seg" id="devs"><span>Dev requests</span>
+      <button data-d="0">0</button><button data-d="1" aria-pressed="true">1</button></div>
   </div>
   <div class="grid">
     <section class="tile now"><div class="view" data-style="now"></div><div class="cap"><h2>Now <i>what the HUD shows today</i></h2><p>Orbits turn within their own plane, so they read as a still line.</p></div></section>
@@ -53,7 +55,7 @@ button[aria-pressed=true]{background:#0f3550;border-color:var(--cyan);color:#fff
     <section class="tile"><div class="view" data-style="gyro"></div><div class="cap"><h2>B · Gyroscope <i>option B</i></h2><p>Rings tumble around the globe on different axes, like a gyroscope. Jobs light up their ring's arc; thinking spins them faster.</p></div></section>
     <section class="tile"><div class="view" data-style="stream"></div><div class="cap"><h2>C · Light stream <i>option C</i></h2><p>Orbits are rivers of light flowing round the globe, with one dot per job step. Speaking sends ripples out from the core.</p></div></section>
   </div>
-  <p class="foot">Sample jobs only. To choose, tell Jarvis "use orbit option A" (or B or C).</p>
+  <p class="foot">Violet orbits are Jarvis development requests (gold when one needs your answer); the others are background jobs. Sample data only. To choose, tell Jarvis "use orbit option A" (or B or C).</p>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -61,7 +63,8 @@ button[aria-pressed=true]{background:#0f3550;border-color:var(--cyan);color:#fff
 {
 const T = window.THREE;
 const JOBS = [{ color: "#4cc9f0", done: 3, total: 5 }, { color: "#f72585", done: 0, total: 0 }];
-let state = "idle", jobCount = 2;
+const DEVREQ = { color: "#b388ff", done: 2, total: 4, dev: true };   // a Jarvis development request: violet
+let state = "idle", jobCount = 2, devCount = 1;
 const add = (c, o) => ({ color: c, transparent: true, opacity: o, blending: T.AdditiveBlending, depthWrite: false });
 function glowTex(inner, mid) {
   const c = document.createElement("canvas"); c.width = c.height = 128;
@@ -109,7 +112,7 @@ function makeView(el, style) {
   function clear() { for (const o of orbits) scene.remove(o.root); orbits = []; }
   function build() {
     clear();
-    const jobs = JOBS.slice(0, jobCount);
+    const jobs = [...JOBS.slice(0, jobCount), ...(devCount ? [DEVREQ] : [])];
     const list = style === "now" ? jobs : jobs.length ? jobs : [{ color: "#7fe3ff", ambient: true }];
     list.forEach((j, i) => {
       const r = style === "gyro" ? 1.5 + i * .3 : 1.85 + i * .42, frac = j.total ? j.done / j.total : j.ambient ? 0 : .22;
@@ -210,6 +213,7 @@ if (!T) document.querySelector(".foot").innerHTML = '<span class="err">3D could 
 else document.querySelectorAll(".view").forEach(el => { try { views.push(makeView(el, el.dataset.style)); } catch (e) { el.textContent = "3D unavailable: " + e.message; } });
 const press = (box, attr, v) => box.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset[attr] === v)));
 document.getElementById("states").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; state = b.dataset.s; press(e.currentTarget, "s", state); };
+document.getElementById("devs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; devCount = +b.dataset.d; press(e.currentTarget, "d", b.dataset.d); views.forEach(v => v.build()); };
 document.getElementById("jobs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; jobCount = +b.dataset.j; press(e.currentTarget, "j", b.dataset.j); views.forEach(v => v.build()); };
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let last = 0, t = 0;

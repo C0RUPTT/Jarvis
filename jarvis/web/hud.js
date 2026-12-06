@@ -2,7 +2,7 @@
 // the HUD tab is opened, so the voice app itself stays exactly as it was.
 //
 //  - a glowing 3D core that reacts to the conversation (listening level, thinking, speaking)
-//  - one orbiting ring per background job; its bright arc is the job's to-do list (step 3 of 5),
+//  - one orbiting ring per background job (and per open Jarvis development request, in violet); its bright arc is the job's to-do list (step 3 of 5),
 //    a sweeping arc when the job hasn't shared steps yet; a gold flash when a job finishes
 //  - job cards, a live activity feed, timer arcs, the next reminders and server gauges
 //  - a holographic screen for pictures and videos Jarvis shows you (show_on_screen), and a camera
@@ -14,6 +14,7 @@
 const THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.min.js";
 const COLORS = ["#4cc9f0", "#f72585", "#80ed99", "#ffb703"];   // ring colours, matched by the job cards
 const GOLD = "#ffd166";
+const DEV = "#b388ff";   // Jarvis development requests: violet orbits (gold while one needs you)
 const POLL_MS = 2000;
 
 let root, els = {}, data = null, clockOffset = 0, pollTimer = null, running = false, lastOk = 0;
@@ -254,11 +255,35 @@ function render() {
     }
     prevStatus.set(j.id, j.status);
   }
+  // dev requests: an orbit each while open, a gold flash when one is finished
+  for (const i of d.dev || []) {
+    const before = prevStatus.get("dev" + i.id);
+    if (before && DEV_OPEN.includes(before) && !DEV_OPEN.includes(i.status)) {
+      banner(i.status === "done" ? `DEV REQUEST ${i.id} COMPLETE` : `DEV REQUEST ${i.id} ${String(i.status).toUpperCase()}`);
+      scene3d?.flash("dev" + i.id, i.status === "done" ? GOLD : COLORS[1]);
+    }
+    prevStatus.set("dev" + i.id, i.status);
+  }
   renderJobs(d.jobs);
   renderDev(d.dev || []);
   renderFeed(d.jobs);
   renderAgenda(d);
-  scene3d?.setJobs(d.jobs.filter(j => j.status === "running" || j.status === "queued").slice(0, 4).map(j => ({ ...j, color: colorFor(j) })));
+  scene3d?.setJobs(orbitsFor(d));
+}
+
+// What the globe orbits: running/queued jobs, and open Jarvis development requests (up to 2 of
+// those, 4 orbits in all). A dev request run as a background job is shown once, as the job.
+const DEV_OPEN = ["queued", "working", "waiting"];
+function orbitsFor(d) {
+  const jobs = d.jobs.filter(j => j.status === "running" || j.status === "queued").map(j => ({ ...j, color: colorFor(j) }));
+  const asJobs = new Set(jobs.map(j => j.id));
+  const dev = (d.dev || []).filter(i => DEV_OPEN.includes(i.status) && !(i.job && asJobs.has(i.job))).slice(0, 2).map(i => {
+    const steps = i.steps || [], done = steps.filter(s => s.status === "completed").length;
+    return { id: "dev" + i.id, color: i.status === "waiting" ? GOLD : DEV, status: i.status === "queued" ? "queued" : "running",
+      total: steps.length, done, dev: true,
+      label: `DEV #${i.id}${i.status === "waiting" ? " · NEEDS YOU" : i.status === "queued" ? " · QUEUED" : steps.length ? ` · ${done}/${steps.length}` : ""}` };
+  });
+  return [...jobs.slice(0, 4 - dev.length), ...dev];
 }
 
 function renderJobs(jobs) {
@@ -578,7 +603,7 @@ function createScene(THREE, stage, labels) {
       let r = rings.get(j.id);
       if (!r || r.leaving) { if (r) scene.remove(r.group); r = makeRing(j, i); rings.set(j.id, r); }
       if (r.color !== j.color) { r.color = j.color; r.base.material.color.set(j.color); r.head.material.map = glowTexture(THREE, "#ffffff", j.color); r.frac = -1; }
-      r.label = `#${j.id}${j.status === "queued" ? " · QUEUED" : j.total ? ` · ${j.done}/${j.total}` : ""}`;
+      r.label = j.label || `#${j.id}${j.status === "queued" ? " · QUEUED" : j.total ? ` · ${j.done}/${j.total}` : ""}`;
       r.queued = j.status === "queued";
       r.sweep = j.status === "running" && !j.total;
       const frac = r.queued ? 0 : r.sweep ? .22 : j.done / j.total;
