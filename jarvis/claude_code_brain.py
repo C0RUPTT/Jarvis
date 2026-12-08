@@ -20,13 +20,18 @@ import time
 from datetime import datetime
 from typing import Callable
 
-from . import mcp_bridge, metrics, tools
+from . import mcp_bridge, metrics, previews, tools
 from .persona import build_persona
 
 TURN_TIMEOUT = 150  # seconds of silence from Claude before a stuck conversation turn is stopped (big
                    # work runs as background jobs, so a talker turn going this quiet is stuck; until it's
                    # stopped, every later question waits behind it)
 MCP_PORT_OFFSET = 1  # MCP bridge listens on JARVIS_PORT + 1
+# A new `claude` process connects your claude.ai connectors (Upwork, ...) in the background, so on
+# the first message of a new conversation their tools weren't there yet and Jarvis said it had no
+# connection (dev request #5). Before that first message Jarvis now waits, up to this long, for
+# every connector to finish connecting.
+CONNECTOR_WAIT = float(os.getenv("JARVIS_CONNECTOR_WAIT", "20"))
 
 
 class ClaudeCodeBrain:
@@ -53,6 +58,10 @@ class ClaudeCodeBrain:
         self.lock = threading.Lock()
         self.last_usage: dict | None = None
         self.connectors: list[str] = []      # MCP servers Claude Code reported at startup
+        self._new_conversation = False       # the running process started a conversation from scratch
+        self._first_note = ""                # put in front of the next message (connectors loading)
+        self._calls: dict = {}               # tool_use_id -> (name, input), this turn
+        self._confirmed = False              # a preview was confirmed this turn
 
     # -- process management --------------------------------------------------
 
@@ -86,6 +95,7 @@ class ClaudeCodeBrain:
         if not fresh and self.session_file.exists():
             resume = self.session_file.read_text().strip() or None
         self.lines = queue.Queue()
+        self._new_conversation = resume is None
         self.proc = subprocess.Popen(
             self._command(resume), cwd=self.ctx.config.workdir,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -99,6 +109,101 @@ class ClaudeCodeBrain:
             lines.put(None)  # process ended
 
         threading.Thread(target=pump, daemon=True).start()
+        self._first_note = self._wait_for_connectors()
+
+    # -- connected apps (claude.ai connectors) ----------------------------------------
+
+    def _known_connectors(self) -> list[str]:
+        try:
+            return json.loads((self.state_dir / "connectors.json").read_text())
+        except (OSError, ValueError):
+            return []
+
+    def _mcp_status(self, timeout: float = 5.0) -> list[dict] | None:
+        """Ask the running `claude` for its MCP servers' status (no tokens used). None: no answer."""
+        rid = f"jarvis-mcp-{time.monotonic_ns()}"
+        try:
+            self.proc.stdin.write(json.dumps({"type": "control_request", "request_id": rid,
+                                              "request": {"subtype": "mcp_status"}}) + "\n")
+            self.proc.stdin.flush()
+        except (BrokenPipeError, OSError, AttributeError):
+            return None
+        deadline = time.monotonic() + timeout
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                line = self.lines.get(timeout=left)
+            except queue.Empty:
+                return None
+            if line is None:                     # process ended: let ask() notice and restart
+                self.lines.put(None)
+                return None
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                print(f"[claude-code] {line.rstrip()}")
+                continue
+            response = event.get("response") or {}
+            if event.get("type") == "control_response" and response.get("request_id") == rid:
+                if response.get("subtype") != "success":
+                    return None
+                return (response.get("response") or {}).get("mcpServers") or []
+        return None
+
+    def _wait_for_connectors(self, wait: float | None = None) -> str:
+        """Wait until the connectors have connected, so their tools are there from the first message.
+        Returns a note for that first message if some are still loading, else ''."""
+        wait = CONNECTOR_WAIT if wait is None else wait
+        if wait <= 0:
+            return ""
+        known = set(self._known_connectors())
+        started = time.monotonic()
+        servers: list[dict] | None = None
+        while True:
+            status = self._mcp_status()
+            if status is None:                   # an older Claude Code, or it died: don't hold things up
+                break
+            servers = [s for s in status if s.get("name") != "jarvis"]
+            names = {s.get("name") for s in servers}
+            loading = [s.get("name") for s in servers if s.get("status") == "pending"]
+            missing = sorted(known - names)      # claude.ai connectors can show up a moment later
+            if not loading and not missing:
+                break
+            if time.monotonic() - started >= wait:
+                break
+            time.sleep(0.5)
+        if servers is None:
+            return ""
+        self.connectors = [f"{s.get('name')} ({s.get('status')})" for s in servers]
+        present = {s.get("name") for s in servers}
+        # Remember the connectors seen, so the next new conversation waits for them too; one that
+        # never showed up within the wait (removed from claude.ai) is forgotten.
+        remember = sorted(present)
+        if remember != sorted(known):
+            try:
+                (self.state_dir / "connectors.json").write_text(json.dumps(remember))
+            except OSError:
+                pass
+        loading = sorted({s.get("name") for s in servers if s.get("status") == "pending"}
+                         | (known - {s.get("name") for s in servers}))
+        print(f"[claude-code] connected apps after {time.monotonic() - started:.1f}s: "
+              f"{self.connectors or 'none besides jarvis'}" + (f"; still loading: {loading}" if loading else ""))
+        if not loading:
+            return ""
+        return (f"[Connected apps still loading: {', '.join(loading)}. If you need one of them and its "
+                "tools aren't in your list yet, say it's still connecting and to give it a moment (or try "
+                "again in your next step); never say there's no connection to it.]\n\n")
+
+    def prewarm(self) -> None:
+        """Start the next conversation's `claude` now, in the background, so its connectors are
+        connected before the user's first message."""
+        def run():
+            with self.lock:
+                if self.proc is None or self.proc.poll() is not None:
+                    try:
+                        self._start()
+                    except Exception as e:  # noqa: BLE001 - ask() starts it again if this failed
+                        print(f"[claude-code] prewarm failed: {e}")
+        threading.Thread(target=run, daemon=True).start()
 
     def _stop(self) -> None:
         if self.proc and self.proc.poll() is None:
@@ -114,6 +219,7 @@ class ClaudeCodeBrain:
         with self.lock:
             self._stop()
             self.session_file.unlink(missing_ok=True)
+        self.prewarm()
 
     def close(self) -> None:
         self._stop()
@@ -127,19 +233,28 @@ class ClaudeCodeBrain:
             self._on_sentence = on_sentence
             self._emitted = 0
             carry = self._fresh_start_if_too_long()
-            if carry:
-                text = carry + text
             for attempt in range(2):
                 if self.proc is None or self.proc.poll() is not None:
                     self._start(fresh=attempt > 0)  # if resuming fails, start fresh
+                message = self._first_note + carry + text
+                if self._new_conversation:
+                    # Previews prepared in the last conversation and still waiting for a yes.
+                    message = previews.carry_note(self.state_dir) + message
                 started = time.monotonic()
+                self._calls, self._confirmed = {}, False
                 try:
-                    reply = self._turn(text)
+                    reply = self._turn(message)
                 finally:
                     self._flush_sentences()
                 if reply is not None:
+                    self._first_note, self._new_conversation = "", False
                     metrics.record("turn", time.monotonic() - started, self.last_usage)
                     self._note_size()
+                    # Never "it's done" when the change is only previewed and waiting for a yes.
+                    extra = previews.honesty_note(reply, previews.pending(self.state_dir), self._confirmed)
+                    if extra:
+                        self._emit(extra)
+                        reply = f"{reply} {extra}"
                     return reply
                 self._stop()
             return "I couldn't reach Claude Code. Try running `claude` on the laptop to check it's logged in."
@@ -235,6 +350,8 @@ class ClaudeCodeBrain:
                 print(f"[claude-code] MCP servers: {self.connectors or 'none besides jarvis'}")
             if kind == "assistant":
                 self._handle_assistant(event)
+            elif kind == "user":
+                self._handle_tool_results(event)
             elif kind == "result":
                 self.last_usage = event.get("usage")
                 if event.get("session_id"):
@@ -300,6 +417,29 @@ class ClaudeCodeBrain:
         tool_calls = [b for b in content if b.get("type") == "tool_use"]
         for call in tool_calls:
             print(f"  [tool] {call.get('name')}")
+            self._calls[call.get("id")] = (call.get("name") or "", call.get("input") or {})
         # Text said alongside a tool call is an interim line ("Right away, sir."): speak it now.
         if tool_calls and any(t.strip() for t in texts):
             self.on_interim(" ".join(t.strip() for t in texts))
+
+    def _handle_tool_results(self, event: dict) -> None:
+        """Keep track of previews from connected apps that wait for the user's approval."""
+        content = (event.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            return
+        for block in content:
+            if not isinstance(block, dict) or block.get("type") != "tool_result":
+                continue
+            name, tool_input = self._calls.get(block.get("tool_use_id"), ("", {}))
+            if name.startswith("mcp__jarvis__"):
+                continue
+            try:
+                noted = previews.note_call(self.state_dir, name, tool_input, block.get("content"),
+                                           bool(block.get("is_error")))
+            except Exception as e:  # noqa: BLE001 - bookkeeping must never break a turn
+                print(f"[claude-code] preview tracking failed: {e}")
+                continue
+            if noted["used"]:
+                self._confirmed = True
+            if noted["added"] or noted["used"]:
+                print(f"  [previews] waiting: +{noted['added']} done: {noted['used']}")
