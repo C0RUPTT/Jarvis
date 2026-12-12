@@ -54,6 +54,7 @@ class Job:
     steps: list = field(default_factory=list)       # the worker's to-do list: [{"text", "status"}] (HUD progress)
     milestone: str = ""                             # latest commit the cloud session pushed (HUD)
     progress_at: float = 0.0                        # when the last live progress arrived
+    cloud_error: str = ""                           # why it couldn't run in the cloud (shown on failure)
 
     def describe(self) -> str:
         age = int(time.time() - (self.started or self.created))
@@ -174,26 +175,41 @@ class JobRunner:
             queued = [j for j in self.jobs.values() if j.status == "queued"]
             return min(queued, key=lambda j: j.id) if queued else None
 
-    # Free memory needed to start a job on this server. Measured: a job's worker plus the programs it
-    # runs (tests, builds) took ~350 MB, which a 1 GB server can't spare while you talk to Jarvis. So
-    # on the free-tier server jobs effectively always run in the cloud (jarvis-workspace on GitHub).
-    LOCAL_JOB_MB = int(os.getenv("JARVIS_LOCAL_JOB_MB", "700"))
+    # Free memory needed to start a job on this server. A job's Claude worker plus what it runs took
+    # ~350 MB, so jobs normally go to the cloud. The old fixed 700 MB (plus "total must be 1 GB+")
+    # meant a 1 GB server (~960 MB total) refused every local job instantly, so any cloud hiccup
+    # became a failed job. Default: a third of total memory, 300-700 MB (~320 MB on a 1 GB server).
+    @staticmethod
+    def local_job_mb(total_mb: float) -> int:
+        env = os.getenv("JARVIS_LOCAL_JOB_MB", "").strip()
+        if env.isdigit():
+            return int(env)
+        return int(max(300, min(700, total_mb / 3)))
 
-    def _wait_for_memory(self, job: Job, max_wait: int = 3600) -> bool:
+    def _memory(self) -> tuple[float, float]:
+        """(available MB, total MB); (inf, inf) if it can't be measured."""
         try:
             import psutil
         except ImportError:
-            return True
+            return float("inf"), float("inf")
+        vm = psutil.virtual_memory()
+        return vm.available / 1e6, vm.total / 1e6
+
+    def _wait_for_memory(self, job: Job, max_wait: int = 1800) -> bool:
         waited, noted = 0, False
-        while psutil.virtual_memory().available / 1e6 < self.LOCAL_JOB_MB:
-            if job.status == "cancelled" or waited >= max_wait or psutil.virtual_memory().total / 1e6 < self.LOCAL_JOB_MB + 300:
+        while True:
+            free, total = self._memory()
+            need = self.local_job_mb(total)
+            if free >= need:
+                return True
+            if job.status == "cancelled" or waited >= max_wait or total < need + 150:
                 return False
             if not noted:
-                self._note(job, "Waiting for free memory before starting (this server is small).")
+                self._note(job, f"Waiting for free memory before starting here ({int(free)} MB free, "
+                                f"needs {need} MB).")
                 noted = True
             time.sleep(30)
             waited += 30
-        return True
 
     def _run(self, job: Job) -> None:
         with self._lock:
@@ -201,16 +217,27 @@ class JobRunner:
             self._save()
         from . import cloud
 
-        if not job.repo and cloud.enabled() and os.getenv("JARVIS_JOBS_IN_CLOUD", "1") != "0":
+        cloud_on = cloud.enabled()
+        if not cloud_on:
+            job.cloud_error = cloud.why_disabled()
+        if job.repo and cloud_on:
+            repo, error = cloud.normalize_repo(job.repo)   # "Apex-Guide", a URL, wrong case -> owner/name
+            if repo != job.repo:
+                self._note(job, f"Repository: {repo}")
+                job.repo = repo
+            if error:
+                self._note(job, f"({error})")
+        if not job.repo and cloud_on and os.getenv("JARVIS_JOBS_IN_CLOUD", "1") != "0":
             # Not about a project: still run it in Claude Code's cloud (Anthropic's machines), in a
             # private scratch repository, so this small server stays quick for your conversations.
             ws, error = cloud.ensure_workspace()
             if ws:
                 job.repo, job.workspace = ws, True
             else:
+                job.cloud_error = f"no cloud workspace: {error}"
                 self._note(job, f"No cloud workspace ({error}); running on this server.")
         if job.repo:
-            if cloud.enabled() and self._run_cloud(job):
+            if cloud_on and self._run_cloud(job):
                 return          # running in the cloud; a watcher thread finishes the job
             if not job.path:    # cloud disabled: still work inside a local clone of the repo
                 job.path = cloud.prepare_repo(job.repo, self.workdir)[0]
@@ -218,16 +245,15 @@ class JobRunner:
             job.task += (f"\n\n(The project is the GitHub repository {job.repo}"
                          + (", already cloned in the current directory" if job.path else "") + ".)")
 
-        # On this 1 GB server, a job's Claude worker needs ~300 MB. Starting one without that much free
-        # pushes everything into swap and makes Jarvis unusable (even "what time is it" crawled), so
-        # wait for memory, up to an hour, then give up with a clear message.
-        waited = self._wait_for_memory(job)
-        if not waited:
+        # A job's Claude worker needs ~300 MB here. Starting one without that much free pushes
+        # everything into swap and makes Jarvis unusable, so wait for memory, then give up with the
+        # real reasons: what the cloud said, and how much memory there was.
+        if not self._wait_for_memory(job):
+            free, total = self._memory()
             with self._lock:
                 job.status, job.finished = "failed", time.time()
-                job.result = ("Not enough free memory on the server to run this here, and it couldn't run in "
-                              "the cloud. Create the private 'jarvis-workspace' repository on GitHub (Private, "
-                              "with a README) so jobs run in the cloud, then ask again.")
+                job.result = failure_message(job.cloud_error, free, self.local_job_mb(total))
+                job.activity = (job.activity + [f"{time.strftime('%H:%M:%S')}  {job.result}"])[-40:]
                 self._save()
             self.on_finished(job)
             return
@@ -303,20 +329,28 @@ class JobRunner:
         path, error = cloud.prepare_repo(job.repo, self.workdir)
         job.path = path
         if error:
-            self._note(job, f"Couldn't download {job.repo} ({error}); running locally.")
+            job.cloud_error = f"couldn't get {job.repo} ready: {error}"
+            self._note(job, f"Couldn't get {job.repo} ready for the cloud ({error}); trying this server.")
             return False
         previous = self.jobs.get(job.continues) if job.continues else None
+        log = self.state_file.parent / "logs" / f"cloud-job-{job.id}.log"
         if previous and previous.cloud_url:
             error = cloud.follow_up(previous.cloud_url, job.task, job.id, path)
             job.cloud_url = previous.cloud_url
         else:
-            self._note(job, "Starting a Claude Code cloud session...")
             task = job.task + (cloud.WORKSPACE_INSTRUCTIONS.format(job_id=job.id) if job.workspace else "")
-            job.cloud_url, error = cloud.launch(task, job.id, path)
+            for attempt in (1, 2):   # one retry: a slow start on a busy 1 GB server is the usual hiccup
+                self._note(job, "Starting a Claude Code cloud session..." if attempt == 1 else
+                           f"Cloud session didn't start ({error}); trying once more...")
+                job.cloud_url, error = cloud.launch(task, job.id, path, log_file=log)
+                if job.cloud_url or job.status == "cancelled":
+                    break
         if error or not job.cloud_url:
-            self._note(job, f"Cloud session unavailable ({error or 'no session link'}); running on this server instead.")
+            job.cloud_error = f"Claude Code said: {error or 'no session link'} (details in {log})"
+            self._note(job, f"Cloud session unavailable ({error or 'no session link'}); trying this server instead.")
             job.cloud_url = ""
             return False
+        job.cloud_error = ""
         self._note(job, f"Running in the cloud: {job.cloud_url}")
         try:   # so "tell my <project> session ..." and list_claude_sessions know it right away
             from . import claude_sessions
@@ -420,6 +454,15 @@ class JobRunner:
     def _save(self) -> None:
         recent = sorted(self.jobs.values(), key=lambda j: j.id)[-200:]
         self.state_file.write_text(json.dumps([asdict(j) for j in recent], indent=1))
+
+
+def failure_message(cloud_error: str, free_mb: float, need_mb: int) -> str:
+    """Why a job couldn't run anywhere, in plain words, with the real cloud error (not a guess)."""
+    free = "unknown" if free_mb == float("inf") else f"{int(free_mb)} MB"
+    memory = f"there wasn't enough free memory to run it on the server ({free} free, it needs {need_mb} MB)"
+    if cloud_error:
+        return f"It couldn't start in the cloud ({cloud_error}), and {memory}."
+    return f"It couldn't run: {memory}."
 
 
 STEP_STATUSES = ("pending", "in_progress", "completed")
