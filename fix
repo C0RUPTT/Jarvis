@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Check and repair the Jarvis server in one go, from a phone. On the server (Google Cloud console,
+# VM instances, SSH on the jarvis row), type:
+#   curl -sL raw.githubusercontent.com/C0RUPTT/Jarvis/HEAD/fix|bash
+#
+# 1. Writes down the state of everything (service, log, disk, memory, network, Claude login, version).
+# 2. Repairs what it safely can: frees disk space if it's full, adds swap if missing, puts the code on
+#    the latest version (your settings in .env and data in ~/.jarvis are kept), reinstalls packages,
+#    runs the self-test (goes back to the old version if it fails), restarts Jarvis and checks it
+#    answers.
+# 3. Sends the full report to your private jarvis-workspace repo (diagnostics/fix-latest.md), where a
+#    Claude Code session can read it, plus a short summary to your Telegram. Keys are blanked out.
+# Safe to run again.
+
+UNIT=/etc/systemd/system/jarvis.service
+SVC_USER="$(sed -n 's/^User=//p' "$UNIT" 2>/dev/null | head -1)"; SVC_USER="${SVC_USER:-$USER}"
+DIR="$(sed -n 's/^WorkingDirectory=//p' "$UNIT" 2>/dev/null | head -1)"; DIR="${DIR:-$HOME/Jarvis}"
+SVC_HOME="$(getent passwd "$SVC_USER" | cut -d: -f6)"; SVC_HOME="${SVC_HOME:-$HOME}"
+BRANCH="claude/zen-keller-np4wum"
+REPORT=/tmp/jarvis-fix-report.md
+PY="$DIR/.venv/bin/python"
+: > "$REPORT"
+
+as_svc() { if [ "$SVC_USER" = "$USER" ]; then "$@"; else sudo -u "$SVC_USER" -H "$@"; fi; }
+say() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; printf '\n## %s\n' "$*" >> "$REPORT"; }
+log() { printf '%s\n' "$*" | tee -a "$REPORT"; }
+run() { printf '$ %s\n' "$*" >> "$REPORT"; "$@" 2>&1 | tail -n "${TAIL:-40}" | tee -a "$REPORT"; }
+env_get() { sudo grep -E "^$1=" "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2-; }
+PORT="$(env_get JARVIS_PORT)"; PORT="${PORT:-8765}"
+TOKEN="$(env_get JARVIS_TOKEN)"; [ -n "$TOKEN" ] || TOKEN="$(sudo cat "$SVC_HOME/.jarvis/token" 2>/dev/null)"
+api_ok() { curl -s -m 8 -o /dev/null -w '%{http_code}' -H "X-Jarvis-Token: $TOKEN" "http://127.0.0.1:$PORT/api/status"; }
+
+log "# Jarvis fix report $(date -Is)"
+log "service user: $SVC_USER, code: $DIR"
+
+say "1. State before repair"
+run uptime
+run df -h / "$SVC_HOME"
+run free -m
+log "Jarvis service: $(systemctl is-active jarvis 2>&1); restarts since boot: $(systemctl show jarvis -p NRestarts --value 2>/dev/null)"
+log "Jarvis answering locally: HTTP $(api_ok)"
+TAIL=12 run systemctl status jarvis --no-pager
+log "Version: $(as_svc git -C "$DIR" log -1 --format='%h %ci %s' 2>&1 | cut -c1-150)"
+log "Branch: $(as_svc git -C "$DIR" rev-parse --abbrev-ref HEAD 2>&1)"
+for f in failed-update update-verify.json rolled-back; do
+  [ -f "$SVC_HOME/.jarvis/$f" ] && log "$f: $(sudo head -c 300 "$SVC_HOME/.jarvis/$f")"
+done
+log "Network: telegram $(curl -s -m 8 -o /dev/null -w '%{http_code}' https://api.telegram.org) github $(curl -s -m 8 -o /dev/null -w '%{http_code}' https://api.github.com) anthropic $(curl -s -m 8 -o /dev/null -w '%{http_code}' https://api.anthropic.com)"
+log "Tailscale: $(tailscale status --self --peers=false 2>&1 | head -3 | tr '\n' ' ')"
+say "2. Service log before repair (last 250 lines)"
+TAIL=250 run sudo journalctl -u jarvis -n 250 --no-pager -o short-iso
+log "Out-of-memory kills: $(sudo journalctl -k --since '-14 days' --no-pager 2>/dev/null | grep -ci 'out of memory\|oom-kill')"
+TAIL=8 run bash -c "sudo journalctl -k --since '-14 days' --no-pager | grep -i 'out of memory\|oom-kill' | tail -8"
+
+say "3. Repairs"
+USE="$(df --output=pcent / | tail -1 | tr -dc 0-9)"
+if [ "${USE:-0}" -ge 90 ]; then
+  log "Disk is ${USE}% full: freeing space"
+  sudo journalctl --vacuum-size=100M >/dev/null 2>&1
+  sudo apt-get clean >/dev/null 2>&1
+  sudo rm -rf "$SVC_HOME/.cache/pip" "$SVC_HOME/.npm/_cacache" /root/.cache/pip 2>/dev/null
+  sudo find "$SVC_HOME/jarvis-projects" -maxdepth 1 -name '*.old-*' -exec rm -rf {} + 2>/dev/null
+  sudo find /tmp -maxdepth 1 -name 'tmp*' -mtime +1 -exec rm -rf {} + 2>/dev/null
+  log "Disk now $(df --output=pcent / | tail -1 | tr -d ' ') full"
+fi
+if ! swapon --show | grep -q .; then
+  log "No swap: adding 2 GB"
+  [ -f /swapfile ] || { sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null; }
+  sudo swapon /swapfile 2>&1 | tee -a "$REPORT"
+  grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+fi
+systemctl is-active --quiet tailscaled || { log "Tailscale wasn't running: starting it"; sudo systemctl restart tailscaled; }
+
+BEFORE="$(as_svc git -C "$DIR" rev-parse HEAD 2>/dev/null)"
+log "Getting the latest code"
+run as_svc git -C "$DIR" fetch -q origin "$BRANCH"
+if [ "$(as_svc git -C "$DIR" rev-parse --abbrev-ref HEAD)" != "$BRANCH" ]; then run as_svc git -C "$DIR" checkout -q "$BRANCH"; fi
+if ! as_svc git -C "$DIR" merge -q --ff-only "origin/$BRANCH" >/dev/null 2>&1; then
+  log "Couldn't fast-forward (local changes on the server: $(as_svc git -C "$DIR" status --short | head -5 | tr '\n' ' ')); setting the code to the latest version (.env and ~/.jarvis are kept)"
+  as_svc git -C "$DIR" stash -q -u 2>/dev/null
+  run as_svc git -C "$DIR" reset -q --hard "origin/$BRANCH"
+fi
+sudo rm -f "$SVC_HOME/.jarvis/failed-update" "$SVC_HOME/.jarvis/update-verify.json"
+log "Now on: $(as_svc git -C "$DIR" log -1 --format='%h %s' | cut -c1-120)"
+TAIL=5 run as_svc "$PY" -m pip install -q -r "$DIR/requirements-server.txt"
+if ! (cd "$DIR" && TAIL=15 run as_svc "$PY" -m jarvis.selftest) | grep -q "selftest ok"; then
+  log "SELF-TEST FAILED on the latest code: going back to $BEFORE"
+  run as_svc git -C "$DIR" reset -q --hard "$BEFORE"
+else
+  log "Self-test passed"
+fi
+
+log "Checking Claude Code (the brain) answers"
+CLAUDE="$(as_svc bash -lc 'command -v claude || ls ~/.local/bin/claude 2>/dev/null')"
+log "claude: ${CLAUDE:-NOT FOUND} $(as_svc bash -lc 'claude --version' 2>&1 | head -1)"
+TAIL=10 run as_svc bash -lc "cd ~ && timeout 90 claude -p 'Reply with just: ok' --model haiku --max-turns 1 </dev/null; echo \"(exit \$?)\""
+
+log "Restarting Jarvis"
+sudo systemctl restart jarvis
+for i in $(seq 1 24); do sleep 5; [ "$(api_ok)" = "200" ] && break; done
+log "Jarvis service: $(systemctl is-active jarvis); answering locally: HTTP $(api_ok) (after $((i * 5)) s)"
+
+say "4. Service log after restart"
+TAIL=80 run sudo journalctl -u jarvis --since "-3 min" --no-pager -o short-iso
+
+# Keys and tokens never leave the server.
+if [ -x "$PY" ] && (cd "$DIR" && as_svc "$PY" -c 'import jarvis.diagnostics' 2>/dev/null); then
+  (cd "$DIR" && sudo cat "$REPORT" | as_svc "$PY" -c 'import sys; from jarvis.diagnostics import scrub; sys.stdout.write(scrub(sys.stdin.read()))') > "$REPORT.safe"
+else
+  sed -E 's/(token|key|secret|password)=[^ &"]+/\1=[hidden]/Ig; s/[0-9]{6,12}:[A-Za-z0-9_-]{30,}/[hidden]/g; s/gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/[hidden]/g' "$REPORT" > "$REPORT.safe"
+fi
+for t in "$TOKEN" "$(env_get JARVIS_TELEGRAM_TOKEN)" "$(env_get JARVIS_GITHUB_TOKEN)"; do
+  [ -n "$t" ] && sed -i "s|$(printf '%s' "$t" | sed 's/[][\\.*^$|]/\\&/g')|[hidden]|g" "$REPORT.safe"
+done
+
+say "5. Sending the report"
+SENT="$(cd "$DIR" && as_svc env JARVIS_REPORT="$REPORT.safe" "$PY" - <<'PYEOF' 2>&1
+import os, sys
+try:
+    from dotenv import load_dotenv
+    load_dotenv(".env")
+except Exception:
+    pass
+from jarvis import cloud, diagnostics, github
+if not github.token():
+    print("no GitHub key on the server, so the report is only on this screen and in Telegram"); sys.exit()
+repo, err = cloud.ensure_workspace()
+if not repo:
+    print("couldn't send the report:", err); sys.exit()
+text = open(os.environ["JARVIS_REPORT"]).read()
+err = diagnostics._put(repo, "diagnostics/fix-latest.md", text, "Jarvis fix report")
+print(f"report sent to {repo}, diagnostics/fix-latest.md" if not err else "couldn't send the report: " + err)
+PYEOF
+)"
+log "$SENT"
+TG="$(env_get JARVIS_TELEGRAM_TOKEN)"; TGU="$(env_get JARVIS_TELEGRAM_USER_ID)"
+if [ -n "$TG" ] && [ -n "$TGU" ]; then
+  SUMMARY="Jarvis fix: service $(systemctl is-active jarvis), answering: HTTP $(api_ok), version $(as_svc git -C "$DIR" log -1 --format=%h). ${SENT}"
+  curl -s -o /dev/null -m 15 "https://api.telegram.org/bot${TG}/sendMessage" --data-urlencode "chat_id=${TGU}" --data-urlencode "text=${SUMMARY}"
+fi
+printf '\n\033[1mDone.\033[0m Jarvis: %s, answering: HTTP %s. %s\n' "$(systemctl is-active jarvis)" "$(api_ok)" "$SENT"
