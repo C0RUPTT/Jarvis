@@ -67,6 +67,7 @@ def make_brain(tmp_path: Path, turns: list[dict], pending_checks: int = 0) -> tu
     brain.proc, brain.lines, brain.lock = None, queue.Queue(), threading.Lock()
     brain.last_usage, brain.connectors = None, []
     brain._new_conversation, brain._first_note, brain._calls, brain._confirmed = False, "", {}, False
+    brain._abort, brain._stuck = threading.Event(), False
     brain._command = lambda resume: [sys.executable, str(fake), script]
     return brain, log
 

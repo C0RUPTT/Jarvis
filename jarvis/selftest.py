@@ -44,10 +44,13 @@ def main() -> int:
     assert snap["jobs"][0]["title"] == "Build a thing" and snap["jobs"][0]["done"] == 1, snap["jobs"]
     assert hud.snapshot(SimpleNamespace(user_name="sir", data_dir=tmp), None, announcer)["jobs"] == []
     assert hud.demo()["jobs"]
-    # jobs: a 1 GB server can still run one locally; a failure names the real cloud error
+    # jobs: never run locally on a 1 GB server (it starves the conversation); a failure names the
+    # real cloud error. A stuck conversation turn has a hard time limit.
     from jarvis.jobs import JobRunner, failure_message
+    from jarvis import claude_code_brain
 
-    assert 300 <= JobRunner.local_job_mb(960) <= 350
+    assert not JobRunner.local_jobs_allowed(960) and JobRunner.local_jobs_allowed(4000)
+    assert 0 < claude_code_brain.TURN_LIMIT <= 300 and claude_code_brain.TURN_TIMEOUT <= 90
     assert "403" in failure_message("Claude Code said: 403", 100, 320)
     # pictures and video both ways: the tools are registered and the HUD has the screen and camera
     from jarvis import media

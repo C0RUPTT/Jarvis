@@ -33,12 +33,14 @@ def test_screen_error_keeps_the_real_message():
     assert b"\x1b" not in cloud.ANSI.sub(b"", raw)
 
 
-def test_memory_threshold_fits_a_1gb_server():
+def test_small_server_never_runs_jobs_locally():
+    # A local job on the 1 GB server pushed it into swap and Jarvis took minutes to answer anything.
     with mock.patch.dict("os.environ", {"JARVIS_LOCAL_JOB_MB": ""}):
-        need = jobs.JobRunner.local_job_mb(960)
-        assert 300 <= need <= 350, need
+        assert not jobs.JobRunner.local_jobs_allowed(960)
+        assert jobs.JobRunner.local_jobs_allowed(4000)
         assert jobs.JobRunner.local_job_mb(4000) == 700
-    with mock.patch.dict("os.environ", {"JARVIS_LOCAL_JOB_MB": "500"}):
+    with mock.patch.dict("os.environ", {"JARVIS_LOCAL_JOB_MB": "500"}):   # explicit override
+        assert jobs.JobRunner.local_jobs_allowed(960)
         assert jobs.JobRunner.local_job_mb(960) == 500
 
 

@@ -23,9 +23,13 @@ from typing import Callable
 from . import mcp_bridge, metrics, previews, tools
 from .persona import build_persona
 
-TURN_TIMEOUT = 150  # seconds of silence from Claude before a stuck conversation turn is stopped (big
-                   # work runs as background jobs, so a talker turn going this quiet is stuck; until it's
-                   # stopped, every later question waits behind it)
+TURN_TIMEOUT = 60   # seconds with no output at all from Claude before a turn counts as stuck
+# Hard limit for one conversation turn, whatever Claude Code prints meanwhile. The silence timer alone
+# never fired when a turn was stuck (a connector tool that never answers, API retries): Claude Code keeps
+# printing status lines, so the turn ran forever and every later question queued behind it. Big work
+# runs as background jobs, so a talker turn this long is stuck.
+TURN_LIMIT = float(os.getenv("JARVIS_TURN_LIMIT", "120"))
+TOO_LONG = "That was taking too long, so I stopped. Ask me again and I'll start fresh."
 MCP_PORT_OFFSET = 1  # MCP bridge listens on JARVIS_PORT + 1
 # A new `claude` process connects your claude.ai connectors (Upwork, ...) in the background, so on
 # the first message of a new conversation their tools weren't there yet and Jarvis said it had no
@@ -62,6 +66,8 @@ class ClaudeCodeBrain:
         self._first_note = ""                # put in front of the next message (connectors loading)
         self._calls: dict = {}               # tool_use_id -> (name, input), this turn
         self._confirmed = False              # a preview was confirmed this turn
+        self._abort = threading.Event()      # set by a later question when this turn is stuck
+        self._stuck = False                  # the last turn was stopped: start the next one fresh
 
     # -- process management --------------------------------------------------
 
@@ -205,6 +211,15 @@ class ClaudeCodeBrain:
                         print(f"[claude-code] prewarm failed: {e}")
         threading.Thread(target=run, daemon=True).start()
 
+    def _kill(self) -> None:
+        """Stop the `claude` process at once (a stuck turn); the next message starts a new one."""
+        proc = self.proc
+        if proc and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
     def _stop(self) -> None:
         if self.proc and self.proc.poll() is None:
             try:
@@ -229,35 +244,52 @@ class ClaudeCodeBrain:
     def ask(self, text: str, on_sentence=None) -> str:
         """on_sentence(text): called with each complete sentence as Claude writes it (so the web app
         can start speaking before the whole answer exists)."""
-        with self.lock:
-            self._on_sentence = on_sentence
-            self._emitted = 0
-            carry = self._fresh_start_if_too_long()
-            for attempt in range(2):
-                if self.proc is None or self.proc.poll() is not None:
-                    self._start(fresh=attempt > 0)  # if resuming fails, start fresh
-                message = self._first_note + carry + text
-                if self._new_conversation:
-                    # Previews prepared in the last conversation and still waiting for a yes.
-                    message = previews.carry_note(self.state_dir) + message
-                started = time.monotonic()
-                self._calls, self._confirmed = {}, False
-                try:
-                    reply = self._turn(message)
-                finally:
-                    self._flush_sentences()
-                if reply is not None:
-                    self._first_note, self._new_conversation = "", False
-                    metrics.record("turn", time.monotonic() - started, self.last_usage)
-                    self._note_size()
-                    # Never "it's done" when the change is only previewed and waiting for a yes.
-                    extra = previews.honesty_note(reply, previews.pending(self.state_dir), self._confirmed)
-                    if extra:
-                        self._emit(extra)
-                        reply = f"{reply} {extra}"
-                    return reply
-                self._stop()
-            return "I couldn't reach Claude Code. Try running `claude` on the laptop to check it's logged in."
+        # Never wait forever behind another turn: a turn can't run past TURN_LIMIT, so if the brain is
+        # still busy well after that, the turn holding it is stuck. Stop it and answer this question.
+        if not self.lock.acquire(timeout=self._lock_wait()):
+            print("[claude-code] the previous turn is stuck: stopping it")
+            self._abort.set()
+            self._kill()
+            if not self.lock.acquire(timeout=30):
+                return "I'm stuck finishing the last request. Give me a moment and ask again."
+        try:
+            return self._ask_locked(text, on_sentence)
+        finally:
+            self._abort.clear()
+            self.lock.release()
+
+    def _lock_wait(self) -> float:
+        return TURN_LIMIT + 45   # a turn (with its one retry) plus starting `claude`
+
+    def _ask_locked(self, text: str, on_sentence=None) -> str:
+        self._on_sentence = on_sentence
+        self._emitted = 0
+        carry = self._fresh_start_if_too_long()
+        for attempt in range(2):
+            if self.proc is None or self.proc.poll() is not None:
+                self._start(fresh=attempt > 0)  # if resuming fails, start fresh
+            message = self._first_note + carry + text
+            if self._new_conversation:
+                # Previews prepared in the last conversation and still waiting for a yes.
+                message = previews.carry_note(self.state_dir) + message
+            started = time.monotonic()
+            self._calls, self._confirmed = {}, False
+            try:
+                reply = self._turn(message)
+            finally:
+                self._flush_sentences()
+            if reply is not None:
+                self._first_note, self._new_conversation = "", False
+                metrics.record("turn", time.monotonic() - started, self.last_usage)
+                self._note_size()
+                # Never "it's done" when the change is only previewed and waiting for a yes.
+                extra = previews.honesty_note(reply, previews.pending(self.state_dir), self._confirmed)
+                if extra:
+                    self._emit(extra)
+                    reply = f"{reply} {extra}"
+                return reply
+            self._stop()
+        return "I couldn't reach Claude Code. Try running `claude` on the laptop to check it's logged in."
 
     # -- keeping the conversation quick ---------------------------------------------
     # Every reply makes Claude re-read the whole conversation, and Jarvis's conversation never ends,
@@ -297,9 +329,9 @@ class ClaudeCodeBrain:
             now = datetime.now()
             morning = now.replace(hour=4, minute=0, second=0, microsecond=0)
             stale = now >= morning > started and (now - started).total_seconds() > 4 * 3600
-        if not (self._too_long or stale):
+        if not (self._too_long or stale or self._stuck):
             return ""
-        self._too_long = False
+        self._too_long = self._stuck = False
         self._stop()
         self.session_file.unlink(missing_ok=True)
         (self.state_dir / "session-started").write_text(str(time.time()))
@@ -325,12 +357,25 @@ class ClaudeCodeBrain:
             return None
 
         log_tail: list[str] = []
+        deadline = time.monotonic() + TURN_LIMIT
         while True:
-            try:
-                line = self.lines.get(timeout=TURN_TIMEOUT)
-            except queue.Empty:
-                self._stop()
-                return "That was taking too long, so I stopped. Shall I try again?"
+            left = deadline - time.monotonic()
+            line = False
+            if left > 0 and not self._abort.is_set():
+                try:
+                    line = self.lines.get(timeout=min(TURN_TIMEOUT, left))
+                except queue.Empty:
+                    pass
+            if line is False or self._abort.is_set():
+                # Stuck: stop this `claude` for good, and start the next question in a fresh
+                # conversation (with a recap of the last exchanges), so one stuck turn can't jam the
+                # next one too.
+                print(f"[claude-code] turn stopped after {TURN_LIMIT - left:.0f}s: "
+                      + ("a newer question was waiting" if self._abort.is_set() else "no answer in time"))
+                self._kill()
+                self.proc = None
+                self._stuck = True
+                return TOO_LONG
             if line is None:
                 print("[claude-code] process ended:\n" + "".join(log_tail[-15:]))
                 return None

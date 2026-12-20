@@ -1224,8 +1224,27 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
     stopSR(); stopWake?.(); pauseMic();
     if (stream) stream.__stale = true;
   }
+  // An app left open on the phone (iPhone keeps it for days) never picks up a new version by itself,
+  // so it kept showing the old app after updates. Coming back to it: if the server has a newer version,
+  // reload onto it (an answer still on its way is picked up again after the reload).
+  let appVersion = "";
+  async function reloadIfUpdated() {
+    if (!token || state === "speaking" || jarvisTalking()) return false;
+    try {
+      const s = await Promise.race([api("/api/status"), sleep(2500).then(() => null)]);
+      if (s && s.version && appVersion && s.version !== appVersion) {
+        diag("app-updated", { from: appVersion, to: s.version });
+        location.reload();
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+  setInterval(() => { if (document.visibilityState === "visible" && !conversation && state !== "thinking")
+    reloadIfUpdated(); }, 10 * 60 * 1000);
   async function onReturn() {
     if (document.visibilityState !== "visible") return;
+    if (await reloadIfUpdated()) return;
     if (conversation) await keepScreenOn();
     if (!resumeOnReturn) { if (!conversation) setTimeout(() => autoStart("return"), 400); return; }
     resumeOnReturn = false;
@@ -1277,6 +1296,7 @@ html.boot-hud body > :not(#hudView):not(script) { visibility: hidden; }
     try {
       const s = await api("/api/status");
       clearTimeout(slow);
+      appVersion ||= s.version || "";
       if (state === "idle") setState("idle");
       add("sys", `Connected. At your service, ${s.user_name}.`);
       autoStart(attempt ? "connected-after-retry" : "open");

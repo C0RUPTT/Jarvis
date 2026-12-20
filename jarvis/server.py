@@ -282,11 +282,18 @@ def create_app(config: Config, speak_on_laptop: bool = False):
         return {"turns": [t for t in rt.recent if time.time() - t["time"] < 1800
                           and not (other and t.get("channel") == "web")]}
 
+    # The web app's version: changes whenever its files do. An app left open on the phone compares it
+    # with its own when you come back to it, and reloads itself onto the new version.
+    import hashlib
+
+    app_version = hashlib.sha1(b"".join((WEB_DIR / f).read_bytes() for f in ("index.html", "hud.js", "sw.js"))
+                               ).hexdigest()[:12]
+
     @app.get("/api/status")
     def status(x_jarvis_token: str | None = Header(None)):
         check(x_jarvis_token)
         return {"ok": True, "user_name": config.user_name, "brain": config.brain,
-                "telegram": rt.telegram is not None, "mode": announcer.mode}
+                "telegram": rt.telegram is not None, "mode": announcer.mode, "version": app_version}
 
     talks: dict[str, dict] = {}   # async web-app turns: id -> {"status", "result", "done_at", "fetched"}
     talks_lock = threading.Condition()   # also signals "something changed" to waiting phones

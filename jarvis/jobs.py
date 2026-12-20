@@ -175,16 +175,25 @@ class JobRunner:
             queued = [j for j in self.jobs.values() if j.status == "queued"]
             return min(queued, key=lambda j: j.id) if queued else None
 
-    # Free memory needed to start a job on this server. A job's Claude worker plus what it runs took
-    # ~350 MB, so jobs normally go to the cloud. The old fixed 700 MB (plus "total must be 1 GB+")
-    # meant a 1 GB server (~960 MB total) refused every local job instantly, so any cloud hiccup
-    # became a failed job. Default: a third of total memory, 300-700 MB (~320 MB on a 1 GB server).
-    @staticmethod
-    def local_job_mb(total_mb: float) -> int:
+    # Free memory needed to start a job on this server. A job's Claude worker plus what it runs takes
+    # ~350 MB on top of Jarvis and its own `claude` conversation process. Dec 2026: the threshold was
+    # lowered to ~320 MB so a 1 GB server would run jobs itself when the cloud failed; that pushed the
+    # server into swap and Jarvis took minutes to answer even "what's 2+2". On a small server a job
+    # now never runs locally (it fails with the real cloud error instead): your conversation comes
+    # first. JARVIS_LOCAL_JOB_MB overrides the threshold.
+    LOCAL_JOB_MB = 700
+    MIN_TOTAL_MB = 1800   # below this much memory in total, jobs only run in the cloud
+
+    @classmethod
+    def local_job_mb(cls, total_mb: float) -> int:
         env = os.getenv("JARVIS_LOCAL_JOB_MB", "").strip()
         if env.isdigit():
             return int(env)
-        return int(max(300, min(700, total_mb / 3)))
+        return cls.LOCAL_JOB_MB
+
+    @classmethod
+    def local_jobs_allowed(cls, total_mb: float) -> bool:
+        return os.getenv("JARVIS_LOCAL_JOB_MB", "").strip().isdigit() or total_mb >= cls.MIN_TOTAL_MB
 
     def _memory(self) -> tuple[float, float]:
         """(available MB, total MB); (inf, inf) if it can't be measured."""
@@ -200,9 +209,11 @@ class JobRunner:
         while True:
             free, total = self._memory()
             need = self.local_job_mb(total)
+            if not self.local_jobs_allowed(total):
+                return False   # a small server: jobs only run in the cloud
             if free >= need:
                 return True
-            if job.status == "cancelled" or waited >= max_wait or total < need + 150:
+            if job.status == "cancelled" or waited >= max_wait:
                 return False
             if not noted:
                 self._note(job, f"Waiting for free memory before starting here ({int(free)} MB free, "
@@ -252,7 +263,8 @@ class JobRunner:
             free, total = self._memory()
             with self._lock:
                 job.status, job.finished = "failed", time.time()
-                job.result = failure_message(job.cloud_error, free, self.local_job_mb(total))
+                job.result = failure_message(job.cloud_error, free, self.local_job_mb(total),
+                                             small=not self.local_jobs_allowed(total))
                 job.activity = (job.activity + [f"{time.strftime('%H:%M:%S')}  {job.result}"])[-40:]
                 self._save()
             self.on_finished(job)
@@ -456,10 +468,12 @@ class JobRunner:
         self.state_file.write_text(json.dumps([asdict(j) for j in recent], indent=1))
 
 
-def failure_message(cloud_error: str, free_mb: float, need_mb: int) -> str:
+def failure_message(cloud_error: str, free_mb: float, need_mb: int, small: bool = False) -> str:
     """Why a job couldn't run anywhere, in plain words, with the real cloud error (not a guess)."""
     free = "unknown" if free_mb == float("inf") else f"{int(free_mb)} MB"
-    memory = f"there wasn't enough free memory to run it on the server ({free} free, it needs {need_mb} MB)"
+    memory = (f"this server is too small to run jobs itself without slowing down our conversation "
+              f"({free} free)" if small else
+              f"there wasn't enough free memory to run it on the server ({free} free, it needs {need_mb} MB)")
     if cloud_error:
         return f"It couldn't start in the cloud ({cloud_error}), and {memory}."
     return f"It couldn't run: {memory}."
