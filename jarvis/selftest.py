@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -107,6 +108,16 @@ def main() -> int:
     gone = devwork.add(tmp, "Closed in the app.", session="session_closed1")
     session_sweep.sweep(tmp, None, state=lambda sid: "archived" if sid == "session_closed1" else "active")
     assert next(i for i in devwork.load(tmp) if i["id"] == gone["id"])["status"] == "done"
+    # diagnostics: the report builds here, and keys are blanked out before it leaves the server
+    from jarvis import diagnostics
+
+    assert "[hidden]" in diagnostics.scrub("JARVIS_TOKEN=abcdef123456") and "abcdef123456" not in diagnostics.scrub(
+        "Bearer abcdef123456789")
+    assert "## Memory" in diagnostics.report(SimpleNamespace(data_dir=tmp), "selftest")
+    assert "diagnostics" in admin.commands(cfg, None, None)
+    # updates aren't put off just because the web app is open and listening
+    assert admin.is_busy(SimpleNamespace(brain=None, last_siri=0, recent=[], telegram=None, jobs=None,
+                                         announcer=SimpleNamespace(web_talking_until=time.time() + 60))) == ""
     print("selftest ok")
     return 0
 

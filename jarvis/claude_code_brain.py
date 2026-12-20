@@ -375,6 +375,13 @@ class ClaudeCodeBrain:
                 self._kill()
                 self.proc = None
                 self._stuck = True
+                try:   # so the reason can be read later (diagnostics/latest.md in jarvis-workspace)
+                    from . import diagnostics
+
+                    diagnostics.send_soon(self.ctx.config, f"a conversation turn was stopped after "
+                                          f"{TURN_LIMIT - left:.0f} s: {text[:120]!r}", getattr(self, "_runtime", None))
+                except Exception as e:  # noqa: BLE001
+                    print(f"[diagnostics] {e}")
                 return TOO_LONG
             if line is None:
                 print("[claude-code] process ended:\n" + "".join(log_tail[-15:]))

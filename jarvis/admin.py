@@ -231,10 +231,11 @@ def is_busy(rt) -> str:
     now = time.time()
     if now - getattr(rt, "last_siri", 0) < 60:
         return "in a Siri conversation"
-    if now < getattr(getattr(rt, "announcer", None), "web_talking_until", 0):
-        return "in a web app conversation"
+    # Not "the web app is open": it listens by itself and polls every few seconds, so while it sat
+    # open on the phone every update was put off, and the phone kept showing the old app (Dec 2026).
+    # A real exchange is the last answer within 90 s (or one being written: the lock above).
     recent = getattr(rt, "recent", None) or []
-    if recent and now - recent[-1].get("time", 0) < 45:
+    if recent and now - recent[-1].get("time", 0) < 90:
         return "mid-conversation"
     queue = getattr(getattr(rt, "telegram", None), "_chat_queue", None)
     if queue is not None and queue.qsize():
@@ -281,6 +282,7 @@ def apply_when_ready(rt, why: str = "", wait_for_push_minutes: int = 20, restart
                 UPDATE_NOTE.write_text(result.split("What's new:", 1)[-1].strip())
             elif "rolled back" in result or result.startswith("Update failed"):
                 rt.announcer.announce(result, reply=True)
+                _diagnose(rt, f"update problem: {result[:300]}")
         except Exception as e:  # noqa: BLE001 - never let the updater take Jarvis down
             print(f"[update] {e}")
         finally:
@@ -288,6 +290,15 @@ def apply_when_ready(rt, why: str = "", wait_for_push_minutes: int = 20, restart
 
     threading.Thread(target=run, daemon=True, name="jarvis-apply-update").start()
     return True
+
+
+def _diagnose(rt, why: str) -> None:
+    try:
+        from . import diagnostics
+
+        diagnostics.send_soon(getattr(rt, "config", None), why)
+    except Exception as e:  # noqa: BLE001
+        print(f"[diagnostics] {e}")
 
 
 def _upstream() -> str:
@@ -372,17 +383,26 @@ def auto_update_loop(rt, every_minutes: int = 15) -> None:
         # right away. (apply_when_ready does the same immediately after Jarvis work finishes.)
         return bool(is_busy(rt)) or _applying.locked()
 
+    busy_since = [0.0]
+
     def loop():
         time.sleep(120)   # let startup finish
         while True:
             try:
-                if update_available() and not busy():
+                waiting = update_available()
+                is_busy_now = busy()
+                busy_since[0] = (busy_since[0] or time.time()) if waiting and is_busy_now else 0.0
+                # Busy for 3 hours straight with an update waiting: something is stuck, install anyway.
+                stuck = busy_since[0] and time.time() - busy_since[0] > 3 * 3600 and not _applying.locked()
+                if waiting and (not is_busy_now or stuck):
+                    busy_since[0] = 0.0
                     result = update()
                     if result.startswith("Updated"):
                         UPDATE_NOTE.parent.mkdir(parents=True, exist_ok=True)
                         UPDATE_NOTE.write_text(result.split("What's new:", 1)[-1].strip())
-                    elif "rolled back" in result:
+                    elif "rolled back" in result or result.startswith("Update failed"):
                         rt.announcer.announce(result, reply=True)
+                        _diagnose(rt, f"update problem: {result[:300]}")
             except Exception as e:  # noqa: BLE001 - never let the updater take Jarvis down
                 print(f"[auto-update] {e}")
             # Mid-request: try again in a minute, so the update lands as soon as you pause.
@@ -722,6 +742,10 @@ def commands(config, jobs, brain=None) -> dict:
         "update": update,
         "restart": lambda: (_restart_soon(), "Restarting; back in about 10 seconds.")[1],
         "logs": logs,
+        # The full picture (version, updates, memory, timings, service log) committed to the private
+        # jarvis-workspace repo, where a Claude Code session fixing Jarvis can read it.
+        "diagnostics": lambda: __import__("jarvis.diagnostics", fromlist=["send"]).send(
+            config, "asked for diagnostics", getattr(brain, "_runtime", None)),
         "locationsetup": lambda: LOCATION_SETUP,
         "callsetup": lambda: CALL_SETUP,
         "voice": lambda arg="": _voice_cmd(config, arg, getattr(brain, "_telegram", None)),

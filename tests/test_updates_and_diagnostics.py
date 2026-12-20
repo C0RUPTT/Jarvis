@@ -1,0 +1,76 @@
+"""Updates install while the web app sits open, and the server can send its logs (Dec 2026).
+
+The web app polls the server every few seconds while it's open and listening, which counted as
+"in a conversation", so the updater kept putting updates off and the phone kept the old app. And the
+server's logs couldn't be read from a Claude Code session; now a diagnostics report goes to the
+private jarvis-workspace repo.
+
+Run:  python -m pytest tests/test_updates_and_diagnostics.py
+"""
+
+from __future__ import annotations
+
+import base64
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from jarvis import admin, cloud, diagnostics, github  # noqa: E402
+
+
+def rt(**kw):
+    base = dict(brain=None, last_siri=0, recent=[], telegram=None, jobs=None,
+                announcer=SimpleNamespace(web_talking_until=time.time() + 60))
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def test_open_web_app_doesnt_block_updates():
+    assert admin.is_busy(rt()) == ""
+
+
+def test_real_exchange_still_blocks_a_restart():
+    assert admin.is_busy(rt(recent=[{"time": time.time() - 20}])) == "mid-conversation"
+    lock = mock.Mock(locked=lambda: True)
+    assert admin.is_busy(rt(brain=SimpleNamespace(lock=lock))) == "answering you right now"
+
+
+def test_secrets_never_leave_the_server():
+    text = ("JARVIS_TELEGRAM_TOKEN=123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawq\n"
+            "Authorization: Bearer ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456\n"
+            "GET /?token=s3cr3tvalue HTTP/1.1\nposted to ntfy.sh/jarvis-secret-topic-1234\n"
+            "You (phone): 'What is 2 plus 2?'")
+    out = diagnostics.scrub(text)
+    for secret in ("AAHdqTcv", "ghp_ABC", "s3cr3tvalue", "jarvis-secret-topic"):
+        assert secret not in out, out
+    assert "What is 2 plus 2?" in out
+
+
+def test_send_commits_report_to_private_workspace(tmp_path):
+    calls = []
+
+    def gh(method, path, body=None):
+        calls.append((method, path, body))
+        return (404, None) if method == "GET" else (201, {})
+    with mock.patch.object(github, "token", return_value="x"), \
+            mock.patch.object(cloud, "ensure_workspace", return_value=("C0RUPTT/jarvis-workspace", "")), \
+            mock.patch.object(cloud, "_gh", gh), \
+            mock.patch.object(diagnostics, "_journal", return_value="JARVIS: Four, sir. token=abcdef123456"):
+        result = diagnostics.send(SimpleNamespace(data_dir=tmp_path), "test")
+    assert "diagnostics/latest.md" in result, result
+    puts = [c for c in calls if c[0] == "PUT"]
+    assert puts[0][1] == "/repos/C0RUPTT/jarvis-workspace/contents/diagnostics/latest.md"
+    report = base64.b64decode(puts[0][2]["content"]).decode()
+    assert "Four, sir." in report and "abcdef123456" not in report and "## Version and updates" in report
+    assert all("C0RUPTT/Jarvis/" not in c[1] for c in calls), "never the public Jarvis repo"
+
+
+def test_automatic_reports_are_rate_limited(monkeypatch):
+    monkeypatch.setattr(diagnostics, "_last", [0.0])
+    with mock.patch.object(diagnostics, "send"):
+        assert diagnostics.send_soon(None, "first") is True
+        assert diagnostics.send_soon(None, "second") is False
