@@ -90,6 +90,12 @@ def on_output(fd: int) -> bytes:
     global buffer, master_fd
     if master_fd is None:
         master_fd = fd
+        try:   # a wide screen, so a long code or token isn't broken across lines
+            import fcntl, struct, termios
+
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 400, 0, 0))
+        except (OSError, ImportError):
+            pass
         if REPLY:
             threading.Thread(target=relay_replies, daemon=True).start()
     data = os.read(fd, 4096)

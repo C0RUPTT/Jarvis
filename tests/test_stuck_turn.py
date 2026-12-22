@@ -53,7 +53,7 @@ def quick(monkeypatch):
     monkeypatch.setattr(claude_code_brain, "CONNECTOR_WAIT", 0)
     monkeypatch.setattr(claude_code_brain, "TURN_LIMIT", 2.0)
     monkeypatch.setattr(claude_code_brain, "TURN_TIMEOUT", 60)   # status lines keep the silence timer happy
-    monkeypatch.setattr(claude_code_brain.ClaudeCodeBrain, "_note_size", lambda self: None)
+    monkeypatch.setattr(claude_code_brain.ClaudeCodeBrain, "_note_size", lambda self, fresh=False: None)
     monkeypatch.setattr(claude_code_brain.metrics, "record", lambda *a, **k: None)
 
 

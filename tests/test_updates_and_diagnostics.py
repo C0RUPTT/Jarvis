@@ -74,3 +74,43 @@ def test_automatic_reports_are_rate_limited(monkeypatch):
     with mock.patch.object(diagnostics, "send"):
         assert diagnostics.send_soon(None, "first") is True
         assert diagnostics.send_soon(None, "second") is False
+
+
+# --- from the live server's log, Dec 22 ------------------------------------------------------------
+from jarvis import claude_code_brain  # noqa: E402
+
+
+def _brain(tmp_path, said):
+    b = object.__new__(claude_code_brain.ClaudeCodeBrain)
+    b.state_dir = tmp_path
+    b.ctx = SimpleNamespace(announce=lambda text, **k: said.append(text))
+    return b
+
+
+def test_login_ending_is_announced_once_a_day_with_the_fix(tmp_path):
+    said = []
+    b = _brain(tmp_path, said)
+    line = ("Warning: this sign-in can end at any time from now until 2026-12-24. Renewing it does not move "
+            "that date. Run claude auth login now, or use claude setup-token for unattended jobs.")
+    b._check_login(line)
+    b._check_login(line)
+    assert len(said) == 1 and "2026-12-24" in said[0] and "HEAD/login|bash" in said[0]
+    b._check_login("ordinary output")
+    assert len(said) == 1
+
+
+def test_connected_apps_dont_restart_the_conversation_every_message(tmp_path):
+    b = _brain(tmp_path, [])
+    b._too_long, b._base_context = False, 0
+    # A fresh conversation: ~100k tokens of connected-app tools; the turn total (3 tool steps) is 300k.
+    b._last_context, b.last_usage = 100_000, {"input_tokens": 300_000}
+    b._note_size(fresh=True)
+    assert not b._too_long
+    b._last_context = 140_000          # a few exchanges later: grown 40k
+    b._note_size()
+    assert not b._too_long
+    b.ctx.config = SimpleNamespace(data_dir=tmp_path)
+    with mock.patch("jarvis.history.since", return_value=[]), mock.patch("jarvis.history.summarize", return_value=""):
+        b._last_context = 195_000      # grown 95k: now it's time for a fresh one
+        b._note_size()
+    assert b._too_long

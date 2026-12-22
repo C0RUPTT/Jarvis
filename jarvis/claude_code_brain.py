@@ -68,6 +68,8 @@ class ClaudeCodeBrain:
         self._confirmed = False              # a preview was confirmed this turn
         self._abort = threading.Event()      # set by a later question when this turn is stuck
         self._stuck = False                  # the last turn was stopped: start the next one fresh
+        if os.getenv("JARVIS_LOGIN_WATCH", "1") != "0":
+            self.watch_login()
 
     # -- process management --------------------------------------------------
 
@@ -147,6 +149,7 @@ class ClaudeCodeBrain:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 print(f"[claude-code] {line.rstrip()}")
+                self._check_login(line)
                 continue
             response = event.get("response") or {}
             if event.get("type") == "control_response" and response.get("request_id") == rid:
@@ -198,6 +201,54 @@ class ClaudeCodeBrain:
         return (f"[Connected apps still loading: {', '.join(loading)}. If you need one of them and its "
                 "tools aren't in your list yet, say it's still connecting and to give it a moment (or try "
                 "again in your next step); never say there's no connection to it.]\n\n")
+
+    LOGIN_FIX = "curl -sL raw.githubusercontent.com/C0RUPTT/Jarvis/HEAD/login|bash"
+
+    def _check_login(self, line: str) -> None:
+        """Claude Code says the server's sign-in will end soon ("this sign-in can end at any time from
+        now until <date>"), or has ended: tell the user once a day, with the one-line fix. Without it
+        Jarvis just stops answering on that date."""
+        low = line.lower()
+        if not ("sign-in can end" in low or "auth login" in low or "not logged in" in low
+                or "invalid api key" in low or "oauth token has expired" in low):
+            return
+        marker = self.state_dir / "login-warned"
+        today = datetime.now().strftime("%Y-%m-%d")
+        try:
+            if marker.read_text().strip() == today:
+                return
+            marker.write_text(today)
+        except OSError:
+            try:
+                marker.write_text(today)
+            except OSError:
+                return
+        print(f"[claude-code] login warning: {line.strip()}")
+        m = re.search(r"until (\d{4}-\d{2}-\d{2})", line)
+        when = f" by {m.group(1)}" if m else ""
+        text = (f"Heads up, sir: my Claude sign-in on the server ends{when}, and I stop answering when it "
+                f"does. To renew it, open the server's SSH in Google Cloud and type: {self.LOGIN_FIX}")
+        try:
+            self.ctx.announce(text)
+        except Exception as e:  # noqa: BLE001
+            print(f"[claude-code] couldn't send the login warning: {e}")
+
+    def watch_login(self, every_hours: float = 12) -> None:
+        """Check the Claude sign-in now and twice a day, the way the fix script saw the warning: a tiny
+        plain `claude -p` run (a few tokens). Any warning goes through _check_login."""
+        def loop():
+            time.sleep(60)
+            while True:
+                try:
+                    p = subprocess.run([self.claude, "-p", "Reply with just: ok", "--model", "haiku",
+                                        "--max-turns", "1"], cwd=self.ctx.config.workdir, capture_output=True,
+                                       text=True, timeout=120, stdin=subprocess.DEVNULL)
+                    for line in (p.stdout + "\n" + p.stderr).splitlines():
+                        self._check_login(line)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[claude-code] login check failed: {e}")
+                time.sleep(every_hours * 3600)
+        threading.Thread(target=loop, daemon=True, name="jarvis-login-watch").start()
 
     def prewarm(self) -> None:
         """Start the next conversation's `claude` now, in the background, so its connectors are
@@ -279,9 +330,10 @@ class ClaudeCodeBrain:
             finally:
                 self._flush_sentences()
             if reply is not None:
+                fresh = self._new_conversation
                 self._first_note, self._new_conversation = "", False
                 metrics.record("turn", time.monotonic() - started, self.last_usage)
-                self._note_size()
+                self._note_size(fresh)
                 # Never "it's done" when the change is only previewed and waiting for a yes.
                 extra = previews.honesty_note(reply, previews.pending(self.state_dir), self._confirmed)
                 if extra:
@@ -295,8 +347,14 @@ class ClaudeCodeBrain:
     # Every reply makes Claude re-read the whole conversation, and Jarvis's conversation never ends,
     # so after a few days each answer took ~25 s (400,000+ tokens of history). When it gets long, or
     # each morning, Jarvis starts a fresh conversation, bringing along the last few exchanges.
+    # Measured as growth beyond a fresh conversation's own size: the connected apps' tool descriptions
+    # alone are ~100,000 tokens (7 apps, Dec 2026), and the old absolute limit of 90,000 (on usage
+    # summed over every step of the turn) restarted the conversation after every single message, so
+    # Jarvis forgot what you'd just said and started its brain again each time.
     MAX_CONTEXT = int(os.getenv("JARVIS_MAX_CONTEXT", "90000"))   # tokens of history per reply
     _too_long = False
+    _base_context = 0        # size of the first request of this conversation (prompt + tools)
+    _last_context = 0        # size of the latest single request to Claude
     _summary = ""            # of the conversation so far, written in the background, carried over
 
     def _session_started(self) -> float:
@@ -305,12 +363,20 @@ class ClaudeCodeBrain:
         except (OSError, ValueError):
             return 0.0
 
-    def _note_size(self) -> None:
-        u = self.last_usage or {}
-        size = u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
-        if size > self.MAX_CONTEXT and not self._too_long:
+    @staticmethod
+    def _context_of(u: dict | None) -> int:
+        u = u or {}
+        return u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
+
+    def _note_size(self, fresh: bool = False) -> None:
+        # The latest single request, not the turn's total (that adds up every tool step).
+        size = self._last_context or self._context_of(self.last_usage)
+        if fresh or not self._base_context:
+            self._base_context = size
+        grown = size - self._base_context
+        if grown > self.MAX_CONTEXT and not self._too_long:
             self._too_long = True
-            print(f"[claude-code] conversation is {size:,} tokens: the next message starts a fresh one")
+            print(f"[claude-code] conversation grew {grown:,} tokens (to {size:,}): the next message starts a fresh one")
             # Write the summary now, in the background, so the next message isn't kept waiting.
             from . import history
 
@@ -390,6 +456,7 @@ class ClaudeCodeBrain:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 log_tail.append(line)  # plain-text output, e.g. an error message
+                self._check_login(line)
                 continue
 
             kind = event.get("type")
@@ -464,6 +531,9 @@ class ClaudeCodeBrain:
                 print(f"[claude-code] early speech failed: {e}")
 
     def _handle_assistant(self, event: dict) -> None:
+        size = self._context_of((event.get("message") or {}).get("usage"))
+        if size:
+            self._last_context = size
         content = (event.get("message") or {}).get("content") or []
         texts = [b.get("text", "") for b in content if b.get("type") == "text"]
         tool_calls = [b for b in content if b.get("type") == "tool_use"]

@@ -86,7 +86,7 @@ def preview_result(pid="pv_123", minutes=15):
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
     monkeypatch.setattr(claude_code_brain, "CONNECTOR_WAIT", 10)
-    monkeypatch.setattr(claude_code_brain.ClaudeCodeBrain, "_note_size", lambda self: None)
+    monkeypatch.setattr(claude_code_brain.ClaudeCodeBrain, "_note_size", lambda self, fresh=False: None)
     monkeypatch.setattr(claude_code_brain.metrics, "record", lambda *a, **k: None)
 
 
