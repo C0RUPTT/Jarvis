@@ -247,12 +247,38 @@ class ClaudeCodeBrain:
         except Exception as e:  # noqa: BLE001
             print(f"[claude-code] couldn't send the login warning: {e}")
 
+    @staticmethod
+    def login_status(claude: str | None = None) -> tuple[bool | None, str]:
+        """(signed in?, the date the sign-in ends 'YYYY-MM-DD' or ''), from `claude auth status`
+        (no tokens used). (None, '') if it can't be told."""
+        try:
+            p = subprocess.run([claude or shutil.which("claude") or "claude", "auth", "status"],
+                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            d = json.loads(p.stdout)
+        except Exception:  # noqa: BLE001
+            return None, ""
+        end = d.get("loginExpiresAt")
+        when = ""
+        try:
+            if isinstance(end, (int, float)) and end:
+                when = datetime.fromtimestamp(end / 1000 if end > 1e11 else end).strftime("%Y-%m-%d")
+            elif isinstance(end, str) and end:
+                when = datetime.fromisoformat(end.replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d")
+        except (ValueError, OverflowError, OSError):
+            when = ""
+        return bool(d.get("loggedIn")), when
+
     def watch_login(self, every_hours: float = 12) -> None:
         """Check the Claude sign-in now and twice a day, the way the fix script saw the warning: a tiny
         plain `claude -p` run (a few tokens). Any warning goes through _check_login."""
         def loop():
             time.sleep(60)
             while True:
+                signed_in, until = self.login_status(self.claude)
+                if signed_in is False:
+                    self._check_login("Not logged in (claude auth status)")
+                elif until and (datetime.strptime(until, "%Y-%m-%d") - datetime.now()).days < 4:
+                    self._check_login(f"Claude auth status: this sign-in can end at any time from now until {until}")
                 try:
                     p = subprocess.run([self.claude, "-p", "Reply with just: ok", "--model", "haiku",
                                         "--max-turns", "1"], cwd=self.ctx.config.workdir, capture_output=True,

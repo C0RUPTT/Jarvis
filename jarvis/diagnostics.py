@@ -132,6 +132,24 @@ def _brain(rt) -> str:
             f"connected apps: {getattr(brain, 'connectors', [])}")
 
 
+def _login(data_dir: Path | None = None) -> str:
+    try:
+        from .claude_code_brain import ClaudeCodeBrain
+
+        signed_in, until = ClaudeCodeBrain.login_status()
+    except Exception as e:  # noqa: BLE001
+        return f"(couldn't check: {e})"
+    if signed_in is None:
+        return "(couldn't check: `claude auth status` didn't answer)"
+    line = "signed in" if signed_in else "NOT signed in (fix: curl -sL raw.githubusercontent.com/C0RUPTT/Jarvis/HEAD/login|bash)"
+    if until:
+        line += f"; the sign-in ends by {until}"
+    f = Path(data_dir or Path.home() / ".jarvis") / "claude-code" / "login-warned"
+    if f.exists():
+        line += f"; last warning sent: {f.read_text().strip()}"
+    return line
+
+
 def report(config=None, why: str = "asked", rt=None) -> str:
     data_dir = getattr(config, "data_dir", None)
     parts = [
@@ -140,6 +158,7 @@ def report(config=None, why: str = "asked", rt=None) -> str:
         "## Version and updates\n" + _version(),
         "## Memory\n" + _memory(),
         "## Conversation brain\n" + _brain(rt),
+        "## Claude sign-in\n" + _login(data_dir),
         "## Recent timings (metrics.jsonl)\n```\n" + _metrics(data_dir) + "\n```",
         "## Service log (last 400 lines)\n```\n" + _journal()[-60000:] + "\n```",
     ]
