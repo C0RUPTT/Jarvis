@@ -191,7 +191,7 @@ def _normal(rt) -> str:
     held = rt.announcer.take_held()
     if not held:
         return "Back to normal. Nothing came in while you were away."
-    return f"Back to normal. While you were away: " + " ".join(held)
+    return "Back to normal. While you were away: " + " ".join(held)
 
 
 def _read_unread(rt) -> str:
@@ -207,7 +207,7 @@ def _missed(rt) -> str:
     parts = []
     unread = rt.announcer.take_unread()
     if unread:
-        parts.append(f"Sent to your phone: " + " ".join(unread))
+        parts.append("Sent to your phone: " + " ".join(unread))
     if held:
         parts.append(f"{len(held)} thing{'s' if len(held) != 1 else ''} while you were away: " + " ".join(held))
     running = _running_jobs(rt)

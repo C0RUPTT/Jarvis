@@ -159,6 +159,17 @@ def report_update(announce, after_healthy=None) -> None:
         ROLLBACK_NOTE.unlink(missing_ok=True)
         announce(note)
     if not UPDATE_NOTE.exists() and not PENDING_FILE.exists():
+        # Not started by an update, but the code may still be new (the fix script, or a pull by hand):
+        # run any follow-up steps it hasn't run yet (each runs once), after a quiet minute or so.
+        if after_healthy:
+            def later():
+                try:
+                    after_healthy()
+                except Exception as e:  # noqa: BLE001
+                    print(f"[update] follow-up steps failed: {e}")
+            t = threading.Timer(HEALTHY_AFTER, later)
+            t.daemon = True
+            t.start()
         return
 
     def confirm():
@@ -215,11 +226,14 @@ def run_followups(data_dir: Path, commands: dict, send) -> list[str]:
 
 def call_command(commands: dict, name: str, arg: str = "") -> str:
     """Run one Telegram /command's code and return its text (as Telegram would show it)."""
+    import inspect
+
     func = commands[name]
-    try:
-        out = func(arg) if arg else func()
-    except TypeError:
-        out = func()
+    try:   # never retried on TypeError: that ran a command twice when it hit one of its own
+        takes_arg = bool(inspect.signature(func).parameters)
+    except (TypeError, ValueError):
+        takes_arg = True
+    out = func(arg) if (arg and takes_arg) else func()
     return "" if out is None else str(out)
 
 

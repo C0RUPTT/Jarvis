@@ -204,31 +204,45 @@ class ClaudeCodeBrain:
 
     LOGIN_FIX = "curl -sL raw.githubusercontent.com/C0RUPTT/Jarvis/HEAD/login|bash"
 
+    _login_ended = False     # Claude Code says it isn't signed in: the reply says how to fix it
+
     def _check_login(self, line: str) -> None:
         """Claude Code says the server's sign-in will end soon ("this sign-in can end at any time from
-        now until <date>"), or has ended: tell the user once a day, with the one-line fix. Without it
-        Jarvis just stops answering on that date."""
+        now until <date>"), or has ended: tell the user, with the one-line fix. Without it Jarvis just
+        stops answering on that date. Told when the end date is new, and daily in its last two days."""
         low = line.lower()
-        if not ("sign-in can end" in low or "auth login" in low or "not logged in" in low
-                or "invalid api key" in low or "oauth token has expired" in low):
+        ending = "sign-in can end" in low
+        ended = any(k in low for k in ("not logged in", "invalid api key", "please run /login",
+                                       "oauth token has expired", "authentication_error", "token has been revoked"))
+        if not (ending or ended):
             return
-        marker = self.state_dir / "login-warned"
-        today = datetime.now().strftime("%Y-%m-%d")
-        try:
-            if marker.read_text().strip() == today:
-                return
-            marker.write_text(today)
-        except OSError:
-            try:
-                marker.write_text(today)
-            except OSError:
-                return
-        print(f"[claude-code] login warning: {line.strip()}")
+        self._login_ended = ended
         m = re.search(r"until (\d{4}-\d{2}-\d{2})", line)
-        when = f" by {m.group(1)}" if m else ""
-        text = (f"Heads up, sir: my Claude sign-in on the server ends{when}, and I stop answering when it "
-                f"does. To renew it, open the server's SSH in Google Cloud and type: {self.LOGIN_FIX}")
+        end = m.group(1) if m else ""
+        today = datetime.now().strftime("%Y-%m-%d")
+        soon = bool(end) and (datetime.strptime(end, "%Y-%m-%d") - datetime.now()).days < 2
+        key = f"{today} {end}" if (ended or soon) else end
+        marker = self.state_dir / "login-warned"
         try:
+            if marker.read_text().strip() == key:
+                return
+        except OSError:
+            pass
+        try:
+            marker.write_text(key)
+        except OSError:
+            return
+        print(f"[claude-code] login warning: {line.strip()}")
+        if ended:
+            text = ("Sir, my Claude sign-in on the server has ended, so I can't answer until it's renewed. "
+                    f"Open the server's SSH in Google Cloud and type: {self.LOGIN_FIX}")
+        else:
+            text = (f"Heads up, sir: my Claude sign-in on the server ends{' by ' + end if end else ' soon'}, and I "
+                    f"stop answering when it does. To renew it, open the server's SSH in Google Cloud and type: "
+                    f"{self.LOGIN_FIX}")
+        try:   # reply=True: sent now (silently at night), never held back until the morning
+            self.ctx.announce(text, reply=True)
+        except TypeError:
             self.ctx.announce(text)
         except Exception as e:  # noqa: BLE001
             print(f"[claude-code] couldn't send the login warning: {e}")
@@ -325,11 +339,13 @@ class ClaudeCodeBrain:
                 message = previews.carry_note(self.state_dir) + message
             started = time.monotonic()
             self._calls, self._confirmed = {}, False
+            self._last_context = 0
             try:
                 reply = self._turn(message)
             finally:
                 self._flush_sentences()
             if reply is not None:
+                self._login_ended = False
                 fresh = self._new_conversation
                 self._first_note, self._new_conversation = "", False
                 metrics.record("turn", time.monotonic() - started, self.last_usage)
@@ -341,7 +357,10 @@ class ClaudeCodeBrain:
                     reply = f"{reply} {extra}"
                 return reply
             self._stop()
-        return "I couldn't reach Claude Code. Try running `claude` on the laptop to check it's logged in."
+        if self._login_ended:
+            return ("I can't think right now, sir: my Claude sign-in on the server has ended. Open the server's "
+                    f"SSH in Google Cloud and type: {self.LOGIN_FIX}")
+        return "I couldn't reach Claude Code just now, sir. Please try again in a moment."
 
     # -- keeping the conversation quick ---------------------------------------------
     # Every reply makes Claude re-read the whole conversation, and Jarvis's conversation never ends,
@@ -371,8 +390,18 @@ class ClaudeCodeBrain:
     def _note_size(self, fresh: bool = False) -> None:
         # The latest single request, not the turn's total (that adds up every tool step).
         size = self._last_context or self._context_of(self.last_usage)
+        base_file = self.state_dir / "context-base"
+        if not fresh and not self._base_context:   # resumed after a restart: this conversation's own start
+            try:
+                self._base_context = int(base_file.read_text())
+            except (OSError, ValueError):
+                pass
         if fresh or not self._base_context:
             self._base_context = size
+            try:
+                base_file.write_text(str(size))
+            except OSError:
+                pass
         grown = size - self._base_context
         if grown > self.MAX_CONTEXT and not self._too_long:
             self._too_long = True

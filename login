@@ -19,7 +19,9 @@ sudo systemctl stop jarvis
 .venv/bin/python scripts/relay_links.py --reply claude auth login </dev/tty
 echo "Starting Jarvis again..."
 sudo systemctl start jarvis
-if timeout 90 claude -p 'Reply with just: ok' --model haiku --max-turns 1 </dev/null 2>&1 | tee /tmp/jarvis-login-check.txt | grep -q ok; then
+timeout 90 claude -p 'Reply with just: ok' --model haiku --max-turns 1 </dev/null > /tmp/jarvis-login-check.txt 2>&1
+# The answer must be a line that is just "ok" ("token has expired" contains "ok" too).
+if grep -qiE '^[[:space:]]*ok[.!]?[[:space:]]*$' /tmp/jarvis-login-check.txt; then
   WARN="$(grep -i 'sign-in can end' /tmp/jarvis-login-check.txt | head -1)"
   if [ -n "$WARN" ]; then MSG="Claude login renewed, but Claude says: $WARN"; else MSG="Claude login renewed and working. Jarvis is back up."; fi
 else

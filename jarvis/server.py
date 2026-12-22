@@ -86,7 +86,14 @@ def create_app(config: Config, speak_on_laptop: bool = False):
         threading.Thread(target=warm_speech_model, daemon=True).start()
     brain, announcer = rt.brain, rt.announcer
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
-    app = FastAPI(title="Jarvis", docs_url=None, redoc_url=None)
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def lifespan(_app):   # (FastAPI's on_event is deprecated and will be removed)
+        yield
+        rt.close()
+
+    app = FastAPI(title="Jarvis", docs_url=None, redoc_url=None, lifespan=lifespan)
 
     from fastapi.responses import JSONResponse
 
@@ -1032,10 +1039,6 @@ def create_app(config: Config, speak_on_laptop: bool = False):
             announcer.mark_read(str(payload.get("text", "")))
         parts = _speech_parts(clean_for_speech(str(payload.get("text", ""))[:3000])) if config.online_voice else []
         return {"speech_id": _start_speech(parts) if parts else "", "speech_parts": parts}
-
-    @app.on_event("shutdown")
-    def shutdown():
-        rt.close()
 
     return app
 

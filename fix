@@ -93,7 +93,15 @@ fi
 log "Checking Claude Code (the brain) answers"
 CLAUDE="$(as_svc bash -lc 'command -v claude || ls ~/.local/bin/claude 2>/dev/null')"
 log "claude: ${CLAUDE:-NOT FOUND} $(as_svc bash -lc 'claude --version' 2>&1 | head -1)"
-TAIL=10 run as_svc bash -lc "cd ~ && timeout 90 claude -p 'Reply with just: ok' --model haiku --max-turns 1 </dev/null; echo \"(exit \$?)\""
+TAIL=10 run as_svc bash -lc "cd ~ && timeout 90 claude -p 'Reply with just: ok' --model haiku --max-turns 1 </dev/null; echo \"(exit \$?)\"" > /tmp/jarvis-claude-check.txt
+cat /tmp/jarvis-claude-check.txt
+if grep -qiE '^[[:space:]]*ok[.!]?[[:space:]]*$' /tmp/jarvis-claude-check.txt; then
+  CLAUDE_OK="yes"
+  grep -qi 'sign-in can end' /tmp/jarvis-claude-check.txt && CLAUDE_OK="yes, but its sign-in ends soon. Renew it with: curl -sL raw.githubusercontent.com/C0RUPTT/Jarvis/HEAD/login|bash"
+else
+  CLAUDE_OK="NO: its sign-in has probably ended. Fix it with: curl -sL raw.githubusercontent.com/C0RUPTT/Jarvis/HEAD/login|bash"
+fi
+log "Claude answers: $CLAUDE_OK"
 
 log "Restarting Jarvis"
 sudo systemctl restart jarvis
@@ -135,7 +143,7 @@ PYEOF
 log "$SENT"
 TG="$(env_get JARVIS_TELEGRAM_TOKEN)"; TGU="$(env_get JARVIS_TELEGRAM_USER_ID)"
 if [ -n "$TG" ] && [ -n "$TGU" ]; then
-  SUMMARY="Jarvis fix: service $(systemctl is-active jarvis), answering: HTTP $(api_ok), version $(as_svc git -C "$DIR" log -1 --format=%h). ${SENT}"
+  SUMMARY="Jarvis fix: service $(systemctl is-active jarvis), answering: HTTP $(api_ok), version $(as_svc git -C "$DIR" log -1 --format=%h). Claude answers: ${CLAUDE_OK}. ${SENT}"
   curl -s -o /dev/null -m 15 "https://api.telegram.org/bot${TG}/sendMessage" --data-urlencode "chat_id=${TGU}" --data-urlencode "text=${SUMMARY}"
 fi
-printf '\n\033[1mDone.\033[0m Jarvis: %s, answering: HTTP %s. %s\n' "$(systemctl is-active jarvis)" "$(api_ok)" "$SENT"
+printf '\n\033[1mDone.\033[0m Jarvis: %s, answering: HTTP %s. Claude answers: %s. %s\n' "$(systemctl is-active jarvis)" "$(api_ok)" "$CLAUDE_OK" "$SENT"

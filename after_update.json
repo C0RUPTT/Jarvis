@@ -1,1 +1,14 @@
-[{"id": "diagnostics-after-hang-fix", "command": "diagnostics", "arg": "", "note": "Jarvis update: replies can no longer hang forever and the app reloads onto new versions. A health report was saved for checking:"}]
+[
+ {
+  "id": "diagnostics-after-hang-fix",
+  "command": "diagnostics",
+  "arg": "",
+  "note": "Jarvis update: replies can no longer hang forever and the app reloads onto new versions. A health report was saved for checking:"
+ },
+ {
+  "id": "diagnostics-after-review-dec22",
+  "command": "diagnostics",
+  "arg": "",
+  "note": "Jarvis update: login warnings, conversation memory and Telegram fixes are installed. A health report was saved for checking:"
+ }
+]

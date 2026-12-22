@@ -173,7 +173,10 @@ def send(config=None, why: str = "asked", rt=None) -> str:
     error = _put(repo, "diagnostics/latest.md", text, f"Jarvis diagnostics: {why[:60]}")
     if error:
         return f"Couldn't send diagnostics: {error}"
-    _put(repo, f"diagnostics/{stamp}.md", text, f"Jarvis diagnostics {stamp}")
+    for _ in range(2):   # the dated copy, kept as history (GitHub can refuse a second commit that fast)
+        time.sleep(2)
+        if not _put(repo, f"diagnostics/{stamp}.md", text, f"Jarvis diagnostics {stamp}"):
+            break
     print(f"[diagnostics] sent to {repo}/diagnostics/latest.md ({why})")
     return f"Diagnostics sent to the private repo {repo}, file diagnostics/latest.md."
 

@@ -45,7 +45,7 @@ tg_send() {   # send a message (e.g. a login link) to the owner's Telegram
 }
 
 bold "1/8 Memory: adding 2 GB swap (the free server only has 1 GB)"
-if ! swapon --show | grep -q /swapfile; then
+if ! grep -q /swapfile <<<"$(swapon --show)"; then
   sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile
   grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
   echo 'vm.swappiness=60' | sudo tee /etc/sysctl.d/99-jarvis.conf >/dev/null
@@ -89,7 +89,7 @@ bold "5/8 Claude Code"
 export PATH="$HOME/.local/bin:$PATH"
 if ! command -v claude >/dev/null; then curl -fsSL https://claude.ai/install.sh | bash; fi
 grep -q '.local/bin' "$HOME/.bashrc" || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
-claude_ok() { claude auth status 2>/dev/null | grep -q '"loggedIn": *true'; }
+claude_ok() { grep -q '"loggedIn": *true' <<<"$(claude auth status 2>/dev/null)"; }
 if ! claude_ok; then
   echo "Log in with your Claude Pro account. The login link is sent to your Telegram."
   echo "If the login page shows a code, send that code to your bot in Telegram; it's typed in here for you."

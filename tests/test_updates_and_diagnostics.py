@@ -92,11 +92,16 @@ def test_login_ending_is_announced_once_a_day_with_the_fix(tmp_path):
     b = _brain(tmp_path, said)
     line = ("Warning: this sign-in can end at any time from now until 2026-12-24. Renewing it does not move "
             "that date. Run claude auth login now, or use claude setup-token for unattended jobs.")
-    b._check_login(line)
-    b._check_login(line)
-    assert len(said) == 1 and "2026-12-24" in said[0] and "HEAD/login|bash" in said[0]
+    far = line.replace("2026-12-24", "2099-01-01")
+    b._check_login(far)
+    b._check_login(far)
+    assert len(said) == 1 and "2099-01-01" in said[0] and "HEAD/login|bash" in said[0]
     b._check_login("ordinary output")
     assert len(said) == 1
+    b._check_login(line.replace("2026-12-24", "2000-01-01"))   # in its last days: told (daily)
+    assert len(said) == 2
+    b._check_login("Invalid API key · Please run /login")
+    assert len(said) == 3 and "has ended" in said[2] and b._login_ended
 
 
 def test_connected_apps_dont_restart_the_conversation_every_message(tmp_path):
@@ -114,3 +119,31 @@ def test_connected_apps_dont_restart_the_conversation_every_message(tmp_path):
         b._last_context = 195_000      # grown 95k: now it's time for a fresh one
         b._note_size()
     assert b._too_long
+
+
+def test_a_command_is_never_run_twice():
+    from jarvis import admin, telegram
+
+    calls = []
+
+    def update():
+        calls.append(1)
+        raise TypeError("a bug inside the command")
+
+    try:
+        admin.call_command({"update": update}, "update")
+    except TypeError:
+        pass
+    assert calls == [1]
+    bot = object.__new__(telegram.TelegramBot) if hasattr(telegram, "TelegramBot") else None
+    if bot is not None:
+        sent = []
+        bot.user_id, bot.commands, bot.secret_commands = 5, {"update": update, "city": lambda arg="": f"city {arg}"}, set()
+        bot.send = lambda text, silent=False: sent.append(text)
+        try:
+            bot._handle({"message": {"from": {"id": 5}, "text": "/update"}})
+        except TypeError:
+            pass
+        assert calls == [1, 1]
+        bot._handle({"message": {"from": {"id": 5}, "text": "/city@C0RUPTT_Jarvis_Bot Dallas"}})
+        assert sent[-1] == "city Dallas"

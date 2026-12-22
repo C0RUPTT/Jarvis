@@ -7,6 +7,7 @@ id (from @userinfobot) in JARVIS_TELEGRAM_USER_ID. The bot ignores everyone else
 
 from __future__ import annotations
 
+import inspect
 import json
 import tempfile
 import threading
@@ -144,17 +145,20 @@ class TelegramBot:
         if not text:
             return
 
-        command = text.split()[0].lower().lstrip("/") if text.startswith("/") else ""
+        command = text.split()[0].lower().lstrip("/").split("@")[0] if text.startswith("/") else ""
         if command in self.commands:
             arg = text.split(maxsplit=1)[1].strip() if " " in text else ""
             if command in self.secret_commands and msg.get("message_id"):
                 # Don't leave keys sitting in the chat history.
                 self._call("deleteMessage", {"chat_id": self.user_id, "message_id": msg["message_id"]})
             func = self.commands[command]
+            # Called once, with or without the argument by what it takes (retrying on TypeError ran
+            # a command twice whenever it hit a TypeError of its own, e.g. /update).
             try:
-                self.send(func(arg))
-            except TypeError:       # command takes no argument
-                self.send(func())
+                takes_arg = bool(inspect.signature(func).parameters)
+            except (TypeError, ValueError):
+                takes_arg = True
+            self.send(func(arg) if takes_arg else func())
             return
         if command and command != "start":
             # Unknown /command: never pass it to Claude (it may carry a key meant for a command
