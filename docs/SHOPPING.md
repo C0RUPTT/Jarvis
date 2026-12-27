@@ -8,6 +8,26 @@ Say things like:
 - "Add eggs, oat milk and bananas to my Fred Meyer cart."
 - "Put two packs of AA batteries and paper towels in my Walmart cart."
 
+## Compare first, then fill
+
+For a shopping list, Jarvis compares before it touches any cart:
+
+1. It notes your deadline (and asks "When do you need it by?" for non-grocery items if you didn't
+   say).
+2. For every item it finds the price at **Walmart, Fred Meyer and Target**, choosing products
+   sold and shipped by the store itself, never marketplace or third-party sellers.
+3. `shopping_compare` opens every Walmart and Target link live. Dead links, marketplace sellers,
+   out-of-stock items and shipping that arrives after your deadline are dropped, and the live
+   price replaces the search-snippet price. It then plans the **fewest stores** when totals are
+   close (within 5%, at least $3) and tells you the cheapest mix as the alternative.
+4. Jarvis tells you the plan and waits for your choice. Only then does it fill the Fred Meyer
+   cart and/or send the Walmart cart link (Target has no cart link, so you get its product pages).
+
+If a store blocks the live check, Jarvis says that item's price, stock and pickup are
+**unconfirmed** instead of guessing. If you name a store yourself ("add eggs to my Fred Meyer
+cart"), it skips the comparison. Every Walmart cart link is also checked live first, and items
+from marketplace sellers or dead pages are left out and named.
+
 ## Fred Meyer (one-time setup, about 5 minutes)
 
 Fred Meyer is part of Kroger, which has a free official developer API that can search your store's

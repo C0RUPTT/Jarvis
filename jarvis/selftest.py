@@ -67,6 +67,19 @@ def main() -> int:
     link, bad = shopping.walmart_cart_link([{"item": "https://www.walmart.com/ip/Paper-Towels/123456789", "quantity": 2}])
     assert link.endswith("123456789|2") and not bad, link
     assert (Path(jarvis.server.__file__).parent / "web" / "kroger.html").exists(), "shopping setup page missing"
+    # shopping compares stores first: marketplace sellers and late shipping are dropped, fewest stores
+    # win when prices are close, and no cart is filled before a store choice (dev request #7)
+    assert {"shopping_compare", "shopping_choose_store", "shopping_check_link"} <= set(tools._TOOLS)
+    plan = shopping.plan_stores([
+        {"name": "a", "offers": [{"store": "walmart", "price": 5.0, "pickup": True},
+                                 {"store": "fredmeyer", "price": 4.8, "pickup": True}]},
+        {"name": "b", "offers": [{"store": "walmart", "price": 3.0, "sold_by_store": False},
+                                 {"store": "walmart", "price": 3.5, "pickup": True},
+                                 {"store": "target", "price": 2.0, "arrives": "2031-01-09"}]}], "2031-01-02")
+    assert plan["stores"] == ["walmart"] and abs(plan["total"] - 8.5) < 0.01, plan
+    assert "compare prices first" in shopping.store_allowed(tmp, "walmart")
+    assert shopping.store_allowed(tmp, "walmart", user_named_store=True) == ""
+    assert shopping.parse_product_page("walmart", "Sold and shipped by GadgetHub LLC.")["sold_by_store"] is False
     # calendar feeds: tools registered; a tiny feed parses with its recurring event expanded
     from jarvis import calfeeds
 
